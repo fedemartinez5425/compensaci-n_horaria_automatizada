@@ -16,12 +16,16 @@ class FakeWorksheet:
     def row_values(self, n):
         return list(self.rows[n - 1])
 
-    def get_all_records(self):
+    def get_all_records(self, numericise_ignore=None, **kw):
+        """Imita gspread: por defecto numericise_all (ej: '2455,2458' -> 24552458)."""
         h = self.rows[0]
-        return [
-            {h[i]: (r[i] if i < len(r) else "") for i in range(len(h)) if h[i]}
-            for r in self.rows[1:]
-        ]
+        out = []
+        for r in self.rows[1:]:
+            fila = [r[i] if i < len(r) else "" for i in range(len(h))]
+            if numericise_ignore != ["all"]:
+                fila = gspread.utils.numericise_all(fila, ignore=numericise_ignore or [])
+            out.append({h[i]: fila[i] for i in range(len(h)) if h[i]})
+        return out
 
     def findall(self, query, in_row=None, in_column=None, case_sensitive=True):
         out = []
@@ -42,11 +46,24 @@ class FakeWorksheet:
         return SimpleNamespace(value=r[col - 1] if col <= len(r) else "")
 
     # escritura
-    def update_cell(self, row, col, value):
+    def _poner(self, row, col, value):
         r = self.rows[row - 1]
         while len(r) < col:
             r.append("")
         r[col - 1] = value
+
+    def update_cell(self, row, col, value):
+        """Imita USER_ENTERED: Sheets convierte '2455,2458' en el número 24552458."""
+        if isinstance(value, str) and value and set(value) <= set("0123456789,") \
+                and any(ch.isdigit() for ch in value):
+            value = int(value.replace(",", ""))
+        self._poner(row, col, value)
+
+    def update(self, range_name=None, values=None, value_input_option=None, **kw):
+        """Una sola celda en A1. Con RAW guarda el valor tal cual."""
+        assert value_input_option == "RAW", "las escrituras de celda deben ser RAW"
+        row, col = gspread.utils.a1_to_rowcol(range_name)
+        self._poner(row, col, values[0][0])
 
     def append_row(self, values, value_input_option="RAW"):
         self.rows.append(list(values))
@@ -56,7 +73,7 @@ class FakeWorksheet:
 
     # helper de tests
     def as_dicts(self):
-        return self.get_all_records()
+        return self.get_all_records(numericise_ignore=["all"])  # lo guardado, sin numericise
 
 
 class FakeWorkbook:

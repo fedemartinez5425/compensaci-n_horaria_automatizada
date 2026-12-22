@@ -41,6 +41,7 @@ from config import HORA_FIN_TURNO, MOTIVOS_LISTA  # noqa: E402
 from repositories.sheets_repo import normalizar_motivo  # noqa: E402
 from services.permisos_service import (  # noqa: E402
     redondear_horas, puede_compensar_por_politica, obtener_hora_fin_turno,
+    legajos_desconocidos,
 )
 
 PLANTAS_VALIDAS = ("Fábrica", "Casa Central")
@@ -73,6 +74,13 @@ def _minutos(f, desde, hasta) -> float:
     return (datetime.combine(f, hasta) - datetime.combine(f, desde)).total_seconds() / 60
 
 
+def _lista_legajos_txt(v) -> str:
+    """Celda de lista de legajos a texto; un número (float de 20 dígitos) sin notación científica."""
+    if isinstance(v, float) and v == v and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
 def leer_config_horarios(xl: pd.ExcelFile) -> pd.DataFrame:
     """Misma normalización que repositories.sheets_repo.leer_config_horarios."""
     if "config_horarios" not in xl.sheet_names:
@@ -88,7 +96,7 @@ def leer_config_horarios(xl: pd.ExcelFile) -> pd.DataFrame:
     for col in ("excluidos_legajos", "dias_semana", "solo_legajos"):
         if col not in df.columns:
             df[col] = ""
-        df[col] = df[col].fillna("").astype(str)
+        df[col] = df[col].apply(lambda v: "" if pd.isna(v) else _lista_legajos_txt(v))
     return df
 
 
@@ -109,6 +117,18 @@ def auditar(ruta: str, hoy: date | None = None) -> pd.DataFrame:
 
     def anotar(hoja, fila, ident, problema, detalle=""):
         prob.append({"hoja": hoja, "fila": fila, "id": ident, "problema": problema, "detalle": detalle})
+
+    # ── Config horarios: listas de legajos dañadas ──────────────
+    if not horarios.empty:
+        _legajos_pad = {_legajo(l) for l in pa["legajo"]}
+        for i, h in horarios.iterrows():
+            if str(h["activo"]).upper().strip() != "SI":
+                continue
+            for col in ("excluidos_legajos", "solo_legajos"):
+                raros = legajos_desconocidos(h[col], _legajos_pad)
+                if raros:
+                    anotar("config_horarios", i + 2, str(h["id"]),
+                           "lista de legajos dañada o fuera del padrón", f"{col}: {', '.join(raros)}")
 
     # ── Permisos ────────────────────────────────────────────────
     for _, r in pe.iterrows():

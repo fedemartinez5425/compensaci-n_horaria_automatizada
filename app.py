@@ -202,6 +202,7 @@ elif pagina == "🟢 Panel RRHH":
         key_planta=KEY_PLANTA,
         padron_planta=padron_planta,
         padron_activos=padron_activos,
+        padron_completo=padron,
         permisos_activos=permisos_activos,
         comp_activos=comp_activos,
         compensaciones=compensaciones,

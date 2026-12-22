@@ -74,7 +74,7 @@ def test_agregar_empleado_sin_columna_es_lider_avisa(wb):
 def test_corregir_horas_manual(wb):
     assert repo.corregir_permiso(None, "P1", "Corregir horas manualmente", "Horario reducido", "RRHH", nuevas_horas=1.0)
     f = wb.worksheet("permisos").as_dicts()[0]
-    assert f["horas_redondeadas"] == "1.0"
+    assert f["horas_redondeadas"] == 1.0 and isinstance(f["horas_redondeadas"], float)
     assert f["compensa"] == "SI"
     assert "5h → 1.0h" in f["registrado_por"]
 
@@ -82,7 +82,7 @@ def test_corregir_horas_manual(wb):
 def test_anular_no_borra(wb):
     assert repo.corregir_permiso(None, "P1", "Anular registro", "Duplicado", "RRHH")
     f = wb.worksheet("permisos").as_dicts()[0]
-    assert f["compensa"] == "ANULADO" and f["horas_redondeadas"] == "0"
+    assert f["compensa"] == "ANULADO" and f["horas_redondeadas"] == 0 and not isinstance(f["horas_redondeadas"], str)
 
 
 def test_corregir_id_inexistente(wb):
@@ -210,3 +210,97 @@ def test_padron_es_lider_normaliza_valores(wb):
     repo.leer_padron.clear()
     df = repo.leer_padron(None)
     assert list(df["es_lider"]) == ["SI", "NO", "NO"]
+
+
+# ── Escritura RAW: Sheets no debe "interpretar" listas de legajos ──
+def test_editar_horario_conserva_listas_de_legajos_exactas(wb):
+    from tests.fake_sheet import HEADERS_HORARIOS_COMPLETA
+    wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS_COMPLETA, [[
+        "H1", "Fábrica", "2026-09-01", "2026-12-31", "11:00", "Red", "SI", "", "RRHH", "", "", "",
+    ]])
+    assert repo.editar_excepcion_horario(
+        None, "H1", {"excluidos_legajos": "2455,2458", "solo_legajos": "3001,3002",
+                     "desde": "2026-10-01", "hora_fin": "12:30"}, "Ana")
+    repo.leer_config_horarios.clear()
+    df = repo.leer_config_horarios(None)
+    assert df.iloc[0]["excluidos_legajos"] == "2455,2458"
+    assert df.iloc[0]["solo_legajos"] == "3001,3002"
+    assert df.iloc[0]["hora_fin"] == "12:30"
+    assert repo.editar_excluidos_horario(None, "H1", ["2455", "2458", "9010"])
+    repo.leer_config_horarios.clear()
+    assert repo.leer_config_horarios(None).iloc[0]["excluidos_legajos"] == "2455,2458,9010"
+
+
+def test_corregir_permiso_deja_horas_como_numero(wb):
+    assert repo.corregir_permiso(None, "P1", "Anular registro", "Duplicado", "RRHH")
+    h = wb.worksheet("permisos").as_dicts()[0]["horas_redondeadas"]
+    assert h == 0 and not isinstance(h, str)
+
+
+def test_lectura_de_celda_numerica_danada_sin_notacion_cientifica(wb):
+    from tests.fake_sheet import HEADERS_HORARIOS_COMPLETA
+    wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS_COMPLETA, [[
+        "H1", "Fábrica", "2026-09-01", "2026-12-31", "11:00", "Red", "SI",
+        24552458901090100000.0, "RRHH", "", "", "",
+    ]])
+    repo.leer_config_horarios.clear()
+    v = repo.leer_config_horarios(None).iloc[0]["excluidos_legajos"]
+    assert v.isdigit() and v.startswith("2455245890109") and len(v) == 20  # sin "e+19"
+
+
+def test_ningun_camino_del_repo_usa_update_cell(wb, monkeypatch):
+    def prohibido(*a, **k):
+        raise AssertionError("update_cell escribe USER_ENTERED: usar _escribir_celda")
+    for ws in wb.hojas.values():
+        monkeypatch.setattr(ws, "update_cell", prohibido)
+    repo.corregir_permiso(None, "P1", "Cambiar compensa=SI a NO", "x", "RRHH")
+    repo.corregir_permiso(None, "P1", "Cambiar compensa=NO a SI", "x", "RRHH")
+    repo.corregir_permiso(None, "P1", "Corregir horas manualmente", "x", "RRHH", nuevas_horas=2)
+    repo.marcar_activo(None, "2001", "NO")
+    repo.actualizar_config_app(None, "password_guardia", "abc", "RRHH")
+    repo.actualizar_config_app(None, "password_guardia", "def", "RRHH")
+    wb.hojas["config_horarios"].rows.append(
+        ["H9", "Fábrica", "2026-09-01", "2026-12-31", "11:00", "R", "SI", "RRHH", ""])
+    for ws_ in [wb.hojas["config_horarios"]]:
+        monkeypatch.setattr(ws_, "update_cell", prohibido)
+    repo.desactivar_excepcion_horario(None, "H9")
+    # columnas opcionales ausentes en la hoja vieja: no se editan, pero la auditoría sí se escribe
+    repo.editar_excepcion_horario(None, "H9", {"hora_fin": "10:00"}, "Ana")
+
+
+# ── Lectura: gspread numericise_all rompía "2455,2458" al leer ──
+def test_excluidos_con_varios_legajos_se_leen_exactos_al_guardar_y_editar(wb):
+    from datetime import date
+    from services.permisos_service import excepcion_horario_activa, obtener_hora_fin_turno
+    from tests.fake_sheet import HEADERS_HORARIOS_COMPLETA
+    wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS_COMPLETA)
+    repo.guardar_excepcion_horario(None, {
+        "id": "H1", "planta": "Casa Central", "desde": "2026-01-01", "hasta": "2026-12-31",
+        "hora_fin": "9:00", "descripcion": "Red", "activo": "SI",
+        "excluidos_legajos": "2455,2458", "creado_por": "RRHH", "timestamp": "",
+        "dias_semana": "", "solo_legajos": "",
+    })
+    repo.leer_config_horarios.clear()
+    df = repo.leer_config_horarios(None)
+    assert df.iloc[0]["excluidos_legajos"] == "2455,2458"
+    assert df.iloc[0]["hora_fin"] == "9:00"   # "9:00" también parsea con %H:%M
+    assert excepcion_horario_activa(df, "Casa Central", date(2026, 5, 4), legajo="2458") is None
+    assert excepcion_horario_activa(df, "Casa Central", date(2026, 5, 4), legajo="2001") is not None
+    assert obtener_hora_fin_turno(df, "Casa Central", date(2026, 5, 4), legajo="2001").hour == 9
+
+    assert repo.editar_excepcion_horario(None, "H1", {"excluidos_legajos": "2455,2458,9010"}, "Ana")
+    repo.leer_config_horarios.clear()
+    df = repo.leer_config_horarios(None)
+    assert df.iloc[0]["excluidos_legajos"] == "2455,2458,9010"
+    assert excepcion_horario_activa(df, "Casa Central", date(2026, 5, 4), legajo="9010") is None
+
+
+@pytest.mark.parametrize("dañado", ["24,552,458,901,090,100,000", "24552458901090100000", 24552458901090100000.0])
+def test_lista_danada_se_marca_como_desconocida(wb, dañado):
+    from services.permisos_service import legajos_desconocidos
+    wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS, [
+        ["H1", "Fábrica", "2026-09-01", "2026-12-31", "11:00", "R", "SI", dañado, "RRHH", ""]])
+    repo.leer_config_horarios.clear()
+    valor = repo.leer_config_horarios(None).iloc[0]["excluidos_legajos"]
+    assert "e+" not in valor
+    assert legajos_desconocidos(valor, {"2455", "2458", "9010"})

@@ -9,7 +9,7 @@ import pytest
 
 from config import HORA_FIN_TURNO, HORA_FIN_TURNO_BSAS
 from services.permisos_service import (
-    redondear_horas, minutos_entre, obtener_tope, excede_tope_por_permiso,
+    redondear_horas, minutos_entre, legajos_desconocidos, obtener_tope, excede_tope_por_permiso,
     horas_comprometidas_año, horas_fuera_tope_año, puede_compensar_por_politica,
     calcular_saldos, kpi_compensacion_acumulado, indicador_mensual,
     validar_permiso, obtener_hora_fin_turno, excepcion_horario_activa, generar_id,
@@ -29,6 +29,20 @@ def test_redondeo_regla_de_fabrica(minutos, esperado):
 def test_minutos_entre():
     assert minutos_entre(time(10, 0), time(11, 0)) == 60
     assert minutos_entre(time(10, 5), time(11, 0)) == 55
+
+
+def test_minutos_entre_invertido_o_igual_es_cero():
+    assert minutos_entre(time(16, 0), time(12, 10)) == 0
+    assert minutos_entre(time(9, 0), time(9, 0)) == 0
+
+
+def test_legajos_desconocidos():
+    padron = {"2455", "2458", "9010"}
+    assert legajos_desconocidos("2455,2458", padron) == []
+    assert legajos_desconocidos("2455, 7777", padron) == ["7777"]
+    assert legajos_desconocidos("24552458901090100000", padron) == ["24552458901090100000"]
+    assert legajos_desconocidos("", padron) == []
+    assert legajos_desconocidos(None, padron) == []
 
 
 # ── Topes ────────────────────────────────────────────────────

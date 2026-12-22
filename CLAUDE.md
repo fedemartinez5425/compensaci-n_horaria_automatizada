@@ -125,6 +125,9 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
 - **Toda escritura va por NOMBRE de columna** (`_append_por_encabezado`, `_col`), nunca por
   posición. Si falta una columna obligatoria, error claro; nunca correr valores de columna.
   (El bug histórico de `marcar_activo` escribía `activo` en la columna de `planta`.)
+- Las ediciones de celdas van por `_escribir_celda` (modo RAW), **nunca** `ws.update_cell`: USER_ENTERED
+  hace que Sheets convierta listas de legajos ("2455,2458" → número), fechas y horas. Los números
+  (`horas_redondeadas`) se pasan como número, no como string.
 - **Personas se buscan por legajo** (`find(..., in_column=col_legajo)`), nunca por nombre.
 - Columnas actuales:
   - `permisos`: `id, fecha, legajo, nombre, hora_salida, hora_entrada, sin_retorno, motivo,

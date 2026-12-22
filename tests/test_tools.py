@@ -103,3 +103,34 @@ def test_aplicar_columna_o_id_inexistente(exporte, tmp_path):
         aplicar(str(exporte), [_corr(columna="horas")], str(tmp_path / "x.xlsx"))
     with pytest.raises(CorreccionInvalida, match="no se encontró"):
         aplicar(str(exporte), [_corr(id="P0")], str(tmp_path / "x.xlsx"))
+
+
+def test_auditoria_detecta_lista_de_legajos_danada(exporte):
+    wb = openpyxl.load_workbook(exporte)
+    ws = wb["config_horarios"]
+    ws["H2"] = "24552458901090100000"      # excluidos_legajos de H1, dañado por Sheets
+    wb.save(exporte)
+    r = auditar(str(exporte), hoy=date(2026, 10, 19))
+    h = r[r["hoja"] == "config_horarios"]
+    assert list(h["problema"]) == ["lista de legajos dañada o fuera del padrón"]
+    assert "24552458901090100000" in h.iloc[0]["detalle"]
+
+
+def test_auditoria_listas_de_legajos_sanas_no_avisan(exporte):
+    r = auditar(str(exporte), hoy=date(2026, 10, 19))
+    assert r[r["hoja"] == "config_horarios"].empty
+
+
+def test_auditoria_legajos_numericos_no_dan_falso_positivo_y_celda_numerica_se_marca(exporte):
+    wb = openpyxl.load_workbook(exporte)
+    wb["padron"]["A2"] = 2455.0           # legajo numérico en el padrón
+    wb["config_horarios"]["H2"] = "2455,2002"
+    wb.save(exporte)
+    r = auditar(str(exporte), hoy=date(2026, 10, 19))
+    assert r[r["hoja"] == "config_horarios"].empty
+    wb = openpyxl.load_workbook(exporte)
+    wb["config_horarios"]["H2"] = 24552458901090100000.0   # celda numérica dañada
+    wb.save(exporte)
+    r = auditar(str(exporte), hoy=date(2026, 10, 19))
+    h = r[r["hoja"] == "config_horarios"]
+    assert len(h) == 1 and "e+" not in h.iloc[0]["detalle"]

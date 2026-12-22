@@ -5,7 +5,8 @@ Toda la comunicación con Google Sheets vive aquí.
 Para migrar a SharePoint/Excel: reemplazar este archivo únicamente.
 El resto de la app no conoce Google Sheets.
 
-Regla: toda escritura se hace por NOMBRE de columna (encabezados de la
+Regla: las ediciones de celdas van por _escribir_celda (RAW), nunca por
+update_cell. Toda escritura se hace por NOMBRE de columna (encabezados de la
 fila 1), nunca por posición, y toda búsqueda de personas es por legajo.
 """
 import pandas as pd
@@ -88,6 +89,21 @@ def ordenar_por_encabezado(fila: dict, headers: list[str], opcionales=()) -> tup
     return [fila.get(h, "") for h in headers], faltan
 
 
+def _escribir_celda(ws, fila: int, col: int, valor) -> None:
+    """
+    Escribe UNA celda en modo RAW. `ws.update_cell` usa USER_ENTERED y Google
+    Sheets "interpreta" el texto: "2455,2458" pasa a ser el número
+    24552458, y fechas/horas se vuelven valores de fecha. Con RAW queda tal
+    cual; los números hay que pasarlos como int/float (un "0" string queda
+    como texto).
+    """
+    ws.update(
+        range_name=gspread.utils.rowcol_to_a1(fila, col),
+        values=[[valor]],
+        value_input_option="RAW",
+    )
+
+
 def _append_por_encabezado(ws, fila: dict, opcionales=(), headers=None) -> list[str]:
     headers = headers or _encabezados(ws)
     valores, descartadas = ordenar_por_encabezado(fila, headers, opcionales)
@@ -148,6 +164,16 @@ def leer_compensaciones(_gc) -> pd.DataFrame:
     return df
 
 
+def _celda_a_texto(v) -> str:
+    """Celda a texto sin notación científica (un int/float dañado por Sheets se ve completo)."""
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    t = str(v).strip()
+    return "" if t == "nan" else t
+
+
 @st.cache_data(ttl=30)
 def leer_config_horarios(_gc) -> pd.DataFrame:
     """
@@ -165,7 +191,9 @@ def leer_config_horarios(_gc) -> pd.DataFrame:
             "descripcion", "activo", *COLUMNAS_OPCIONALES_HORARIOS,
             "creado_por", "timestamp",
         ])
-    df = pd.DataFrame(ws.get_all_records())
+    # numericise_ignore=["all"]: gspread, por defecto, convierte "2455,2458" en el
+    # número 24552458 al LEER. Acá todo debe llegar como texto.
+    df = pd.DataFrame(ws.get_all_records(numericise_ignore=["all"]))
     if df.empty:
         return df
     df["desde"]    = pd.to_datetime(df["desde"], errors="coerce").dt.date
@@ -177,7 +205,7 @@ def leer_config_horarios(_gc) -> pd.DataFrame:
         if col not in df.columns:
             df[col] = ""  # hojas creadas antes de que existiera esta columna
         else:
-            df[col] = df[col].astype(str).replace("nan", "").str.strip()
+            df[col] = df[col].apply(_celda_a_texto)
     return df
 
 
@@ -209,11 +237,11 @@ def actualizar_config_app(gc, clave: str, valor: str, actualizado_por: str) -> N
     cell = ws.find(clave, in_column=_col(headers, "clave"))
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if cell:
-        ws.update_cell(cell.row, _col(headers, "valor"), valor)
+        _escribir_celda(ws, cell.row, _col(headers, "valor"), valor)
         if "actualizado_por" in headers:
-            ws.update_cell(cell.row, _col(headers, "actualizado_por"), actualizado_por)
+            _escribir_celda(ws, cell.row, _col(headers, "actualizado_por"), actualizado_por)
         if "timestamp" in headers:
-            ws.update_cell(cell.row, _col(headers, "timestamp"), ts)
+            _escribir_celda(ws, cell.row, _col(headers, "timestamp"), ts)
     else:
         _append_por_encabezado(ws, {
             "clave": clave, "valor": valor,
@@ -284,25 +312,25 @@ def corregir_permiso(
     ts  = datetime.now().strftime("%d/%m/%Y %H:%M")
     if accion == "Anular registro":
         audit = f"{accion} por {usuario} — {razon} — {ts}"
-        ws.update_cell(row, col_comp,  "ANULADO")
-        ws.update_cell(row, col_horas, "0")
+        _escribir_celda(ws, row, col_comp,  "ANULADO")
+        _escribir_celda(ws, row, col_horas, 0)
     elif accion == "Cambiar compensa=SI a NO":
         audit = f"{accion} por {usuario} — {razon} — {ts}"
-        ws.update_cell(row, col_comp,  "NO")
-        ws.update_cell(row, col_horas, "0")
+        _escribir_celda(ws, row, col_comp,  "NO")
+        _escribir_celda(ws, row, col_horas, 0)
     elif accion == "Cambiar compensa=NO a SI":
         audit = f"{accion} por {usuario} — {razon} — {ts}"
-        ws.update_cell(row, col_comp, "SI")
+        _escribir_celda(ws, row, col_comp, "SI")
     elif accion == "Corregir horas manualmente":
         horas_previas = ws.cell(row, col_horas).value
         audit = (
             f"Horas corregidas manualmente: {horas_previas}h → {nuevas_horas}h "
             f"por {usuario} — {razon} — {ts}"
         )
-        ws.update_cell(row, col_horas, str(nuevas_horas))
+        _escribir_celda(ws, row, col_horas, float(nuevas_horas))
     else:
         return False
-    ws.update_cell(row, col_audit, audit)
+    _escribir_celda(ws, row, col_audit, audit)
     leer_permisos.clear()
     return True
 
@@ -316,7 +344,7 @@ def marcar_activo(gc, legajo: str, activo: str) -> bool:
         return False
     col_activo = _col(headers, "activo")
     for c in celdas:
-        ws.update_cell(c.row, col_activo, activo)
+        _escribir_celda(ws, c.row, col_activo, activo)
     leer_padron.clear()
     return True
 
@@ -368,7 +396,7 @@ def desactivar_excepcion_horario(gc, id_excepcion: str) -> bool:
     cell = ws.find(id_excepcion, in_column=_col(headers, "id"))
     if not cell:
         return False
-    ws.update_cell(cell.row, _col(headers, "activo"), "NO")
+    _escribir_celda(ws, cell.row, _col(headers, "activo"), "NO")
     leer_config_horarios.clear()
     return True
 
@@ -400,11 +428,11 @@ def editar_excepcion_horario(gc, id_excepcion: str, cambios: dict, editado_por: 
         return False
     for campo, valor in cambios.items():
         if campo in headers:
-            ws.update_cell(cell.row, _col(headers, campo), valor)
+            _escribir_celda(ws, cell.row, _col(headers, campo), valor)
     col_quien = _col(headers, "creado_por")
     previo = ws.cell(cell.row, col_quien).value or ""
     marca = f"editado por {editado_por.strip()} {datetime.now():%d/%m/%Y %H:%M}"
-    ws.update_cell(cell.row, col_quien, f"{previo} | {marca}" if previo else marca)
+    _escribir_celda(ws, cell.row, col_quien, f"{previo} | {marca}" if previo else marca)
     leer_config_horarios.clear()
     return True
 
@@ -421,6 +449,6 @@ def editar_excluidos_horario(gc, id_excepcion: str, legajos_excluidos: list[str]
     cell = ws.find(id_excepcion, in_column=_col(headers, "id"))
     if not cell:
         return False
-    ws.update_cell(cell.row, _col(headers, "excluidos_legajos"), ",".join(legajos_excluidos))
+    _escribir_celda(ws, cell.row, _col(headers, "excluidos_legajos"), ",".join(legajos_excluidos))
     leer_config_horarios.clear()
     return True

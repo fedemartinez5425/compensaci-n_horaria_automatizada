@@ -34,10 +34,16 @@ def redondear_horas(minutos: float) -> float:
 
 
 def minutos_entre(t_sal: time, t_ent: time) -> float:
-    """Minutos entre dos objetos time (mismo día)."""
+    """
+    Minutos entre dos objetos time (mismo día). Si la entrada es igual o
+    anterior a la salida devuelve 0.0 (no da la vuelta al reloj: cargar
+    16:00 → 12:10 no es un permiso de 20h sino un error de carga).
+    """
+    if t_ent <= t_sal:
+        return 0.0
     ref   = date.today()
     delta = datetime.combine(ref, t_ent) - datetime.combine(ref, t_sal)
-    return round(delta.seconds / 60, 1)
+    return round(delta.total_seconds() / 60, 1)
 
 
 def fmt_dur(minutos: float) -> str:
@@ -73,6 +79,12 @@ def _parse_excluidos(valor) -> list[str]:
     if valor is None or (isinstance(valor, float) and pd.isna(valor)):
         return []
     return [x.strip() for x in str(valor).split(",") if x.strip()]
+
+
+def legajos_desconocidos(valor, legajos_padron) -> list[str]:
+    """Legajos de una lista ('2455,2458') que no están en el padrón (detecta listas dañadas)."""
+    conocidos = {str(l).strip() for l in legajos_padron}
+    return [l for l in _parse_excluidos(valor) if l not in conocidos]
 
 
 _DIA_A_NUMERO = {cod: i for i, cod in enumerate(DIAS_SEMANA)}  # LU=0 … DO=6, como date.weekday()
@@ -415,7 +427,7 @@ def validar_permiso(
             f"Hora de salida posterior al fin de turno ({hora_fin_turno.strftime('%H:%M')}). Verificá."
         )
     if not sin_retorno and hora_entrada <= hora_salida:
-        errores.append("La hora de entrada debe ser posterior a la salida.")
+        errores.append("La hora en que volvió debe ser posterior a la de salida. ¿Las cargaste al revés?")
     return errores
 
 

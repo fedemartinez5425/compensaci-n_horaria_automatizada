@@ -16,7 +16,7 @@ from services.permisos_service import (
     calcular_saldos, fmt_horas, generar_id,
     obtener_tope, horas_comprometidas_año,
     validar_compensacion, excepcion_horario_activa, hora_fin_normal,
-    filtrar_permisos_rango,
+    filtrar_permisos_rango, legajos_desconocidos,
 )
 from repositories.sheets_repo import (
     guardar_compensacion, corregir_permiso,
@@ -139,6 +139,7 @@ def render(
     clasif_dict: dict,
     planta_dict: dict,
     config_horarios: pd.DataFrame,
+    padron_completo: pd.DataFrame = None,
 ):
     if "San Juan" in planta_activa:
         _titulo = "🟢 RRHH — San Juan"
@@ -836,6 +837,22 @@ def render(
                         st.rerun()
                     except Exception as e:
                         st.error(f"❌ Error al guardar: {e}")
+
+    # Aviso de listas de legajos dañadas (ej: Sheets convirtió "2455,2458" en un
+    # número) o con legajos que no existen. Se compara contra el padrón completo
+    # (todas las plantas, activos e inactivos) para no dar falsos positivos por bajas.
+    _pad_total = padron_completo if padron_completo is not None else padron_planta
+    if not config_horarios.empty and not _pad_total.empty:
+        _legajos_pad = set(_pad_total["legajo"].astype(str))
+        for _, _fh in config_horarios[config_horarios["activo"] == "SI"].iterrows():
+            for _col_l in ("excluidos_legajos", "solo_legajos"):
+                _raros = legajos_desconocidos(_fh.get(_col_l, ""), _legajos_pad)
+                if _raros:
+                    st.warning(
+                        f"⚠️ Horario especial **{_fh['descripcion']}** ({_fh['id']}): la lista de "
+                        f"'{_col_l}' parece dañada o tiene legajos fuera del padrón "
+                        f"({', '.join(_raros)}). Volvé a cargarla desde \"Editar\"."
+                    )
 
     if not config_horarios.empty:
         st.markdown("**Horarios especiales cargados:**")

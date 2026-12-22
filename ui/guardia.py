@@ -69,6 +69,16 @@ def render(
     )
     st.divider()
 
+    # Mensaje del último guardado (se guarda en session_state porque tras
+    # guardar hay un rerun para resetear las horas).
+    _msg = st.session_state.pop("_msg_guardado_guardia", None)
+    if _msg:
+        st.success(_msg[0])
+        st.info(_msg[1])
+    # Contador de cargas: va en los keys de las horas, así cada permiso
+    # guardado arranca con los valores por defecto y no con los del anterior.
+    _n_carga = st.session_state.setdefault("_n_carga_guardia", 0)
+
     # Desde "Total Empresa" no se carga: no hay una política de planta que
     # aplicar (ni tope, ni motivos, ni Sin Retorno) y el registro quedaría
     # con planta="Total", invisible en las vistas de San Juan y Bs. As.
@@ -166,7 +176,10 @@ def render(
 
     cs1, cs2 = st.columns([2, 1])
     with cs1:
-        hora_salida_pre = st.time_input("🚪 Hora de salida *", value=time(8, 0), step=60, key="hora_sal_pre")
+        hora_salida_pre = st.time_input(
+            "🚪 Hora en que salió *", value=time(8, 0), step=60, key=f"hora_sal_pre_{_n_carga}",
+            help="Salió = cuándo se fue de la planta. Volvió = cuándo regresó.",
+        )
     with cs2:
         sin_retorno_pre = st.checkbox("🔴 Sin retorno\n(no volvió)", value=False, key="sr_pre")
 
@@ -176,6 +189,22 @@ def render(
     _sr_bloqueado  = sin_retorno_pre and es_sj
     _sr_sugerido   = sin_retorno_pre and not es_sj
     valor_entrada  = _hora_fin_hoy if sin_retorno_pre else time(9, 0)
+
+    # Hora de regreso FUERA del form: así la previsualización usa la hora real
+    # que tipea el guardia. Sin key fijo: el label/valor cambian por modo y
+    # eso resetea la sugerencia al tildar/destildar Sin retorno.
+    if _sr_bloqueado:
+        _label_entrada = f"🏁 Hora de vuelta (automático {_hora_fin_hoy.strftime('%H:%M')} — Sin retorno)"
+    elif _sr_sugerido:
+        _label_entrada = f"🏁 Fin de jornada (sugerido {_hora_fin_hoy.strftime('%H:%M')} — Sin retorno)"
+    else:
+        _label_entrada = "🏁 Hora en que volvió"
+    _modo = "bloq" if _sr_bloqueado else ("sug" if _sr_sugerido else "normal")
+    hora_entrada = st.time_input(
+        _label_entrada, value=valor_entrada, step=60, disabled=_sr_bloqueado,
+        key=f"hora_ent_{_n_carga}_{_modo}_{legajo_resuelto}_{_hora_fin_hoy:%H%M}",
+        help="Salió = cuándo se fue de la planta. Volvió = cuándo regresó.",
+    )
 
     if _sr_sugerido:
         st.caption(
@@ -260,24 +289,29 @@ def render(
             f"= **{fmt_dur(mins)}** → "
             + (f"**{int(hrs)}h a compensar**" if compensa_pre == "SI" else "no compensa")
         )
-    elif not _sr_bloqueado and valor_entrada > hora_salida_pre:
-        mins = minutos_entre(hora_salida_pre, valor_entrada)
+    elif not _sr_bloqueado and hora_entrada > hora_salida_pre:
+        mins = minutos_entre(hora_salida_pre, hora_entrada)
         hrs  = redondear_horas(mins)
         st.info(
             f"⏱ Tiempo real: **{fmt_dur(mins)}** → Horas a compensar: **{int(hrs)}h**"
         )
+        if compensa_pre == "SI" and excede_tope_por_permiso(hrs, key_planta):
+            st.warning(
+                f"⚠️ Este permiso equivale a {fmt_horas(hrs)} y supera el máximo de "
+                f"{TOPE_HORAS_POR_PERMISO_BSAS}h por permiso individual (política Bs. As. 036): "
+                "no se va a poder guardar como 'compensa SI'. Dividí el trámite o marcá 'No compensa'."
+            )
+    elif not _sr_bloqueado:
+        st.warning(
+            "⚠️ La hora en que volvió es igual o anterior a la de salida. ¿Las cargaste al revés? "
+            "Salió = cuándo se fue · Volvió = cuándo regresó."
+        )
 
     # ── Formulario ───────────────────────────────────────────
+    _guardado_ok = False
     with st.form("form_guardia", clear_on_submit=True):
         fecha_permiso  = st.date_input("📅 Fecha", value=date.today(),
                                         max_value=date.today(), format="DD/MM/YYYY")
-        if _sr_bloqueado:
-            _label_entrada = f"🏁 Hora de entrada (automático {_hora_fin_hoy.strftime('%H:%M')} — Sin retorno)"
-        elif _sr_sugerido:
-            _label_entrada = f"🏁 Hora de fin de jornada (sugerida {_hora_fin_hoy.strftime('%H:%M')} — Sin retorno)"
-        else:
-            _label_entrada = "🏁 Hora de entrada"
-        hora_entrada   = st.time_input(_label_entrada, value=valor_entrada, step=60, disabled=_sr_bloqueado)
         registrado_por = st.text_input("👮 Tu nombre *", placeholder="Ej: García Juan")
 
         submitted = st.form_submit_button("💾 GUARDAR REGISTRO", use_container_width=True, type="primary")
@@ -333,7 +367,11 @@ def render(
                             f"{_tope_p:.0f}h. Marcá 'NO' en ¿Va a compensar?"
                         )
 
-            if compensa_pre == "SI" and excede_tope_por_permiso(hrs_r, key_planta):
+            # Si las horas están invertidas ya hay un error claro: no sumar
+            # además el del tope por permiso (el cálculo no tiene sentido).
+            _horas_invertidas = (not _sr_bloqueado) and hora_entrada <= hora_salida_pre
+            if (not _horas_invertidas and compensa_pre == "SI"
+                    and excede_tope_por_permiso(hrs_r, key_planta)):
                 errores.append(
                     f"Este permiso equivale a {fmt_horas(hrs_r)}, supera el máximo de "
                     f"{TOPE_HORAS_POR_PERMISO_BSAS}h por permiso individual "
@@ -361,13 +399,17 @@ def render(
                         "planta":           key_planta,
                         "timestamp":        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     })
-                    st.success(f"✅ Guardado — {nombre_resuelto}")
-                    if compensa_pre == "SI":
-                        st.info(f"Tiempo fuera: {fmt_dur(mins_r)} → **{int(hrs_r)}h a compensar**")
-                    else:
-                        st.info(f"Tiempo fuera: {fmt_dur(mins_r)} — no compensa")
+                    _info = (f"Tiempo fuera: {fmt_dur(mins_r)} → **{int(hrs_r)}h a compensar**"
+                             if compensa_pre == "SI"
+                             else f"Tiempo fuera: {fmt_dur(mins_r)} — no compensa")
+                    st.session_state["_msg_guardado_guardia"] = (f"✅ Guardado — {nombre_resuelto}", _info)
+                    st.session_state["_n_carga_guardia"] = _n_carga + 1
+                    _guardado_ok = True
                 except Exception as e:
                     st.error(f"❌ Error al guardar: {e}")
+
+    if _guardado_ok:
+        st.rerun()
 
     # ── Registros de hoy ─────────────────────────────────────
     st.divider()

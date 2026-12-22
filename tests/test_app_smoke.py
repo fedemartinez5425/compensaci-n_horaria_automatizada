@@ -102,7 +102,7 @@ def test_guardia_sin_retorno_con_horario_reducido(wb):
     at = _ir(at, "Fábrica San Juan", "🔵 Panel Guardia")
     at.selectbox[0].select("GOMEZ, LUIS")
     at.selectbox(key="motivo_pre").select("Banco / Cajero")
-    at.time_input(key="hora_sal_pre").set_value(time(10, 0))
+    at.time_input[0].set_value(time(10, 0))
     at.checkbox(key="sr_pre").check()
     at = at.run()
     next(t for t in at.text_input if t.label == "👮 Tu nombre *").set_value("Guardia Test")
@@ -133,11 +133,11 @@ def test_guardia_bsas_sin_retorno_sugiere_fin_de_jornada_de_la_persona(wb):
     at = _ir(at, "Casa Central Bs. As.", "🔵 Panel Guardia")
     at.selectbox[0].select("DIAZ, EVA")
     at.selectbox(key="motivo_pre").select("Banco / Cajero")
-    at.time_input(key="hora_sal_pre").set_value(time(13, 0))
+    at.time_input[0].set_value(time(13, 0))
     at.checkbox(key="sr_pre").check()
     at = at.run()
     entrada = next(t for t in at.time_input if t.label.startswith("🏁"))
-    assert "sugerida 16:00" in entrada.label and not entrada.disabled
+    assert "sugerido 16:00" in entrada.label and not entrada.disabled
     assert entrada.value == time(16, 0)
     next(t for t in at.text_input if t.label == "👮 Tu nombre *").set_value("Guardia BA")
     next(b for b in at.button if b.label == "💾 GUARDAR REGISTRO").click()
@@ -296,3 +296,113 @@ def test_rrhh_detalle_por_rango_y_excel_con_filtros(wb):
     assert ws["K4"].value == 295
     assert ws.freeze_panes == "A4"
     assert ws.conditional_formatting
+
+
+# ── Bs. As.: hora de regreso fuera del form, previsualización real ──
+def _bsas_cargar(wb, salida, vuelta, motivo="Escuela hijo/a", sr=False, compensa=None, horarios=False):
+    if horarios:
+        wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS_COMPLETA, [[
+            "H1", "Casa Central", "2020-01-01", "2099-12-31", "13:00", "Reducción 7 a 13",
+            "SI", "", "RRHH", "", "", "",
+        ]])
+    at = _login(_app(wb))
+    at = _ir(at, "Casa Central Bs. As.", "🔵 Panel Guardia")
+    at.selectbox[0].select("DIAZ, EVA")
+    at.selectbox(key="motivo_pre").select(motivo)
+    at.time_input[0].set_value(salida)
+    if sr:
+        at.checkbox(key="sr_pre").check()
+    at = at.run()
+    if vuelta is not None:
+        next(t for t in at.time_input if t.label.startswith("🏁")).set_value(vuelta)
+    if compensa:
+        at.radio(key="compensa_pre").set_value(compensa)
+    return at.run()
+
+
+def _guardar(at):
+    next(t for t in at.text_input if t.label == "👮 Tu nombre *").set_value("Guardia BA")
+    next(b for b in at.button if b.label == "💾 GUARDAR REGISTRO").click()
+    return at.run()
+
+
+def _textos(at):
+    return [x.value for x in (*at.error, *at.warning, *at.info, *at.success)]
+
+
+def test_bsas_salida_antes_que_vuelta_guarda_230_min_4h(wb):
+    at = _bsas_cargar(wb, time(12, 10), time(16, 0), compensa="SI")
+    assert at.time_input[0].label == "🚪 Hora en que salió *" and at.time_input[1].label == "🏁 Hora en que volvió"
+    assert any("3h 50min" in t for t in _textos(at))      # previsualización con la hora real
+    n_antes = len(wb.worksheet("permisos").as_dicts())
+    at = _guardar(at)
+    assert not at.exception, at.exception
+    filas = wb.worksheet("permisos").as_dicts()
+    assert len(filas) == n_antes + 1
+    nuevo = filas[-1]
+    assert nuevo["minutos_reales"] == 230.0 and nuevo["horas_redondeadas"] == 4.0
+    assert nuevo["compensa"] == "SI" and nuevo["hora_entrada"] == "16:00"
+
+
+def test_bsas_horas_invertidas_avisa_y_no_guarda(wb):
+    at = _bsas_cargar(wb, time(16, 0), time(12, 10), compensa="SI")
+    assert any("¿Las cargaste al revés?" in w.value for w in at.warning)
+    n_antes = len(wb.worksheet("permisos").as_dicts())
+    at = _guardar(at)
+    assert any("¿Las cargaste al revés?" in e.value for e in at.error)
+    todo = " ".join(_textos(at))
+    assert "20h" not in todo and "supera el máximo" not in todo
+    assert not any("supera el máximo" in x.value for x in (*at.error, *at.warning))
+    assert len(wb.worksheet("permisos").as_dicts()) == n_antes
+
+
+def test_bsas_mas_de_4h_con_compensa_si_se_anticipa_y_se_bloquea(wb):
+    at = _bsas_cargar(wb, time(12, 0), time(16, 40), compensa="SI")
+    assert any("supera el máximo de 4h" in w.value for w in at.warning)
+    n_antes = len(wb.worksheet("permisos").as_dicts())
+    at = _guardar(at)
+    assert any("supera el máximo de 4h" in e.value for e in at.error)
+    assert len(wb.worksheet("permisos").as_dicts()) == n_antes
+
+
+def test_bsas_sin_retorno_sugiere_13_y_vale_la_hora_que_cambia_el_guardia(wb):
+    at = _bsas_cargar(wb, time(15, 0), None, sr=True, compensa="SI", horarios=True)
+    entrada = next(t for t in at.time_input if t.label.startswith("🏁"))
+    assert "sugerido 13:00" in entrada.label and entrada.value == time(13, 0) and not entrada.disabled
+    entrada.set_value(time(16, 0))
+    at = at.run()
+    assert any("Tiempo real: **1h** → Horas a compensar: **1h**" in i.value for i in at.info)
+    at = _guardar(at)
+    assert not at.exception, at.exception
+    nuevo = wb.worksheet("permisos").as_dicts()[-1]
+    assert nuevo["sin_retorno"] == "SI" and nuevo["hora_entrada"] == "16:00"
+    assert nuevo["minutos_reales"] == 60.0 and nuevo["horas_redondeadas"] == 1.0
+
+
+def test_bsas_excluido_de_horario_ve_17_y_el_otro_13(wb):
+    wb.worksheet("padron").rows.append(
+        ["3002", "RIOS, TOMAS", "E-COMMERCE", "", "Casa Central", "SI", "NON EXEMPT"])
+    wb.hojas["config_horarios"] = FakeWorksheet(HEADERS_HORARIOS_COMPLETA, [[
+        "H1", "Casa Central", "2020-01-01", "2099-12-31", "13:00", "Reducción 7 a 13",
+        "SI", "3001,3999", "RRHH", "", "", "",
+    ]])
+    sugeridos = {}
+    for nombre in ("DIAZ, EVA", "RIOS, TOMAS"):
+        at = _login(_app(wb))
+        at = _ir(at, "Casa Central Bs. As.", "🔵 Panel Guardia")
+        at.selectbox[0].select(nombre)
+        at.checkbox(key="sr_pre").check()
+        at = at.run()
+        assert not at.exception, at.exception
+        sugeridos[nombre] = next(t for t in at.time_input if t.label.startswith("🏁")).value
+    assert sugeridos == {"DIAZ, EVA": time(17, 0), "RIOS, TOMAS": time(13, 0)}
+
+
+def test_bsas_tras_guardar_las_horas_vuelven_al_default_y_se_ve_el_mensaje(wb):
+    at = _bsas_cargar(wb, time(12, 10), time(16, 0), compensa="SI")
+    at = _guardar(at)
+    assert not at.exception, at.exception
+    assert any("Guardado — DIAZ, EVA" in x.value for x in at.success)
+    assert any("Tiempo fuera: 3h 50min" in x.value for x in at.info)
+    assert at.time_input[0].value == time(8, 0)
+    assert at.time_input[1].value == time(9, 0)
