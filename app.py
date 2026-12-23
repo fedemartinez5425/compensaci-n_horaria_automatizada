@@ -118,9 +118,12 @@ with st.sidebar:
     planta_activa = st.selectbox("📍 Planta", PLANTAS)
 
     st.divider()
+    _PAGINAS_RRHH = ("🟢 Panel RRHH", "📊 Análisis", "📖 Cómo se calcula")
     pagina = st.radio(
         "Sección:",
         ["🔵 Panel Guardia", "🟢 Panel RRHH", "📊 Análisis", "📖 Cómo se calcula"],
+        # Los valores no cambian; solo se muestra el candado en las secciones con clave de RRHH.
+        format_func=lambda p: f"{p} 🔒" if p in _PAGINAS_RRHH else p,
         label_visibility="collapsed",
     )
     st.divider()
@@ -129,6 +132,7 @@ with st.sidebar:
         # después con la clave de guardia seguía teniendo acceso a RRHH.
         st.session_state.autenticado = False
         st.session_state.rrhh_autenticado = False
+        st.session_state.pop("guardia_nombre", None)
         st.rerun()
 
 # ─────────────────────────────────────────────

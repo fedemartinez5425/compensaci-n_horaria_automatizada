@@ -14,6 +14,8 @@ from services.permisos_service import (
     calcular_saldos, kpi_compensacion_acumulado, indicador_mensual,
     validar_permiso, obtener_hora_fin_turno, excepcion_horario_activa, generar_id,
     parse_dias_semana, hora_fin_normal, filtrar_permisos_rango,
+    opciones_jornada, validar_jornada,
+    motivos_para_planta, sugerir_motivo, estado_tope_persona, permiso_duplicado, ultimos_permisos,
 )
 
 
@@ -200,8 +202,8 @@ def test_ids_no_se_repiten_en_el_mismo_segundo():
 # ── Horarios por días y por persona (caso Bs. As. octubre 2026) ──
 def test_horario_normal_por_planta():
     assert hora_fin_normal("Fábrica") == time(15)
-    assert hora_fin_normal("Casa Central") == time(17)
-    assert obtener_hora_fin_turno(None, "Casa Central", date(2026, 10, 27)) == time(17)
+    assert hora_fin_normal("Casa Central") == time(16)
+    assert obtener_hora_fin_turno(None, "Casa Central", date(2026, 10, 27)) == time(16)
 
 
 def test_parse_dias_semana():
@@ -237,7 +239,7 @@ def test_bsas_general_fijos_y_rotativos():
     assert obtener_hora_fin_turno(h, "Casa Central", LUNES, legajo="9260") == time(16)
     assert obtener_hora_fin_turno(h, "Casa Central", MIERCOLES, legajo="9260") == time(13)
     # Antes del 1/10 rige el horario normal de Bs. As.
-    assert obtener_hora_fin_turno(h, "Casa Central", date(2026, 9, 30), legajo="9260") == time(17)
+    assert obtener_hora_fin_turno(h, "Casa Central", date(2026, 9, 30), legajo="9260") == time(16)
 
 
 def test_horario_solo_legajos_no_aplica_sin_legajo_ni_en_otra_planta():
@@ -248,7 +250,7 @@ def test_horario_solo_legajos_no_aplica_sin_legajo_ni_en_otra_planta():
 
 def test_excluido_de_la_general_va_al_horario_normal():
     h = pd.DataFrame([_fila_h("general", "13:00", excluidos="2455")])
-    assert obtener_hora_fin_turno(h, "Casa Central", LUNES, legajo="2455") == time(17)
+    assert obtener_hora_fin_turno(h, "Casa Central", LUNES, legajo="2455") == time(16)
 
 
 def test_dias_invalidos_ignoran_la_fila():
@@ -274,3 +276,143 @@ def test_filtrar_permisos_rango_inclusive_y_ordenado():
 
 def test_filtrar_permisos_rango_vacio():
     assert filtrar_permisos_rango(pd.DataFrame(), date(2026, 1, 1), date(2026, 1, 31)).empty
+
+
+# ── Jornada por permiso ──────────────────────────────────────
+def test_opciones_jornada_sin_horarios_es_normal():
+    o = opciones_jornada(None, "Casa Central", LUNES, "1")
+    assert o == {"fin_reducido": None, "fin_normal": time(16), "fin_auto": time(16), "default": "normal"}
+
+
+def test_opciones_jornada_reducido_por_defecto_y_excluido_normal():
+    h = pd.DataFrame([_fila_h("general", "13:00", excluidos="2455")])
+    o = opciones_jornada(h, "Casa Central", LUNES, "9999")
+    assert o["fin_reducido"] == time(13) and o["default"] == "reducido" and o["fin_auto"] == time(13)
+    ex = opciones_jornada(h, "Casa Central", LUNES, "2455")
+    assert ex["fin_reducido"] == time(13) and ex["default"] == "normal" and ex["fin_auto"] == time(16)
+
+
+def test_opciones_jornada_fila_solo_legajos_con_otra_hora_es_otro():
+    h = pd.DataFrame([_fila_h("general", "13:00"), _fila_h("uno", "15:30", solo="7")])
+    o = opciones_jornada(h, "Casa Central", LUNES, "7")
+    assert o["default"] == "otro" and o["fin_auto"] == time(15, 30) and o["fin_reducido"] == time(13)
+
+
+def test_opciones_jornada_excepcion_igual_a_la_normal_no_es_reducido():
+    h = pd.DataFrame([_fila_h("igual", "16:00")])
+    o = opciones_jornada(h, "Casa Central", LUNES, "1")
+    assert o["fin_reducido"] is None and o["default"] == "normal"
+
+
+def test_validar_jornada():
+    fin = time(13)
+    assert validar_jornada(time(12, 10), time(12, 50), False, fin) == []
+    e = validar_jornada(time(13, 0), time(13, 30), False, fin)
+    assert len(e) == 2 and "Salió a las 13:00, después del fin de su jornada (13:00)" in e[0]
+    assert "Volvió a las 13:30, después del fin de su jornada (13:00)" in e[1]
+    # S/R bloqueado no evalúa el regreso; sin regreso tampoco
+    assert validar_jornada(time(10), time(18), True, fin) == []
+    assert validar_jornada(time(10), None, False, fin) == []
+    assert validar_jornada(time(14), None, True, fin)  # igual valida la salida
+
+
+def test_validar_permiso_acepta_horas_vacias():
+    e = validar_permiso("X", "G", False, None, None, hora_fin_turno=None)
+    assert "Falta la hora en que salió." in e and "Falta la hora en que volvió." in e
+    assert validar_permiso("X", "G", True, time(9), None, hora_fin_turno=None) == []
+
+
+# ── Motivos por planta y sugerencia para "Otro" ──────────────
+def test_motivos_para_planta_filtra_ordena_y_deja_otro_al_final():
+    sj, ba = motivos_para_planta("Fábrica"), motivos_para_planta("Casa Central")
+    assert sj[-1] == ba[-1] == "Otro"
+    assert not {"Jardín", "Trámite Automotor", "Paro General"} & set(sj)
+    assert not {"Médico turno mañana", "Promesa Bandera Primaria Hijo",
+                "Adaptación Jardín / 2do Grado Hijo"} & set(ba)
+    assert {"Jardín", "Paro General"} <= set(ba) and "Médico turno mañana" in sj
+    assert sj[:-1] == sorted(sj[:-1], key=lambda m: m.lower().replace("é", "e").replace("á", "a"))
+    # las políticas no cambian: Paro General sigue compensando en Bs. As.
+    assert puede_compensar_por_politica("Paro General", "Casa Central", False)
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("medico", "Médico propio"),
+    ("Médico", "Médico propio"),
+    ("banco", "Banco / Cajero"),
+    ("Bancoo", "Banco / Cajero"),
+    ("escribania", "Escribanía"),
+    ("acto escolar", None),     # sin parecido razonable: mejor no sugerir que sugerir mal
+    ("", None),
+    ("ab", None),
+])
+def test_sugerir_motivo(texto, esperado):
+    assert sugerir_motivo(texto, motivos_para_planta("Casa Central")) == esperado
+
+
+def test_sugerir_motivo_solo_entre_los_motivos_de_la_planta():
+    assert sugerir_motivo("paro general", motivos_para_planta("Casa Central")) == "Paro General"
+    assert sugerir_motivo("paro general", motivos_para_planta("Fábrica")) is None
+
+
+# ── Tope y política juntos (tarjeta del guardia) ─────────────
+def _permisos_df(filas):
+    df = pd.DataFrame(filas, columns=["legajo", "fecha", "compensa", "horas_redondeadas", "motivo",
+                                      "planta", "hora_salida", "hora_entrada"])
+    df["fecha"] = pd.to_datetime(df["fecha"])
+    return df
+
+
+def test_estado_tope_persona_san_juan_normal_lider_y_cupo_extra():
+    p = _permisos_df([("1", "2026-03-01", "SI", 8, "Banco / Cajero", "Fábrica", "10:00", "11:00"),
+                   ("1", "2026-03-02", "SI", 4, "Renovación Carnet de Conducir", "Fábrica", "10:00", "11:00")])
+    e = estado_tope_persona(p, "1", 2026, "Banco / Cajero", "Fábrica", False)
+    assert e["tope"] == 8 and e["consumido"] == 8 and e["alcanzado"] and not e["puede_compensar"]
+    assert estado_tope_persona(p, "1", 2026, "Banco / Cajero", "Fábrica", True)["puede_compensar"]  # líder 16h
+    x = estado_tope_persona(p, "1", 2026, "Renovación Carnet de Conducir", "Fábrica", False)
+    assert x["cupo_extra"] and x["tope"] == 4 and x["alcanzado"]
+    assert estado_tope_persona(p, "1", 2027, "Banco / Cajero", "Fábrica", False)["consumido"] == 0
+
+
+def test_estado_tope_persona_bsas_y_politica():
+    p = _permisos_df([("1", "2026-03-01", "SI", 6, "Banco / Cajero", "Casa Central", "10:00", "11:00")])
+    e = estado_tope_persona(p, "1", 2026, "Banco / Cajero", "Casa Central", False)
+    assert e["tope"] == 10 and e["disponible"] == 4 and e["puede_compensar"] and not e["cupo_extra"]
+    f = estado_tope_persona(p, "1", 2026, "Familiar enfermo", "Fábrica", False)
+    assert not f["politica_ok"] and not f["puede_compensar"]
+    assert estado_tope_persona(p, "1", 2026, None, "Fábrica", False)["politica_ok"]
+
+
+def test_permiso_duplicado_ignora_anulados_y_otras_fechas():
+    p = _permisos_df([("1", "2026-03-01", "SI", 1, "Banco / Cajero", "Fábrica", "10:00", "11:00"),
+                   ("2", "2026-03-01", "ANULADO", 0, "Banco / Cajero", "Fábrica", "10:00", "11:00")])
+    assert permiso_duplicado(p, "1", date(2026, 3, 1))["hora_salida"] == "10:00"
+    assert permiso_duplicado(p, "1", date(2026, 3, 2)) is None
+    assert permiso_duplicado(p, "2", date(2026, 3, 1)) is None
+    assert permiso_duplicado(pd.DataFrame(), "1", date(2026, 3, 1)) is None
+
+
+def test_ultimos_permisos_ordena_por_carga_y_limita():
+    filas = [(str(i), "2026-03-01", "SI", 1, "Banco / Cajero", "Fábrica", "10:00", "S/R" if i == 3 else "11:00")
+             for i in range(20)]
+    p = _permisos_df(filas)
+    p["nombre"] = [f"N{i}" for i in range(20)]
+    p["sin_retorno"] = ["SI" if i == 3 else "NO" for i in range(20)]
+    p["timestamp"] = [f"2026-03-0{1 + i // 10} 09:{i % 10:02d}:00" for i in range(20)]
+    u = ultimos_permisos(p, 15)
+    assert len(u) == 15 and u["Nombre"].iloc[0] == "N19"
+    assert u["Cargado"].iloc[0] == "02/03 09:09"
+    r = ultimos_permisos(p[p["nombre"] == "N3"], 15).iloc[0]
+    assert r["Volvió"] == "—" and r["No volvió"] == "Sí" and r["Recupera"] == "Sí"
+    assert ultimos_permisos(pd.DataFrame()).empty
+
+
+def test_validar_jornada_sin_retorno_sugerido_mensaje_propio():
+    e = validar_jornada(time(10), time(16, 30), False, time(16), sin_retorno_sugerido=True)
+    assert len(e) == 1 and "Con 'No volvió' se cuenta hasta el fin de su jornada (16:00)" in e[0]
+    assert "Otro horario" in e[0] and "marcá 'No volvió'" not in e[0]
+    assert validar_jornada(time(10), time(16), False, time(16), sin_retorno_sugerido=True) == []
+
+
+def test_validar_permiso_hora_vacia_con_no_volvio_sugerido():
+    e = validar_permiso("X", "G", False, time(9), None, hora_fin_turno=None, sin_retorno_sugerido=True)
+    assert e == ["Falta la hora de fin de jornada."]

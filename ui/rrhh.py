@@ -20,11 +20,11 @@ from services.permisos_service import (
 )
 from repositories.sheets_repo import (
     guardar_compensacion, corregir_permiso,
-    marcar_activo, eliminar_empleado_padron,
+    marcar_activo, eliminar_empleado_padron, agregar_empleado, marcar_lider,
     verificar_compensacion_duplicada,
     guardar_excepcion_horario, desactivar_excepcion_horario,
     editar_excepcion_horario,
-    actualizar_config_app,
+    actualizar_config_app, columnas_faltantes_permisos,
 )
 from services.auth_service import hashear_password
 
@@ -149,6 +149,11 @@ def render(
         _titulo = "🟢 RRHH — Total Empresa"
 
     st.title(_titulo)
+    if "fin_jornada" in columnas_faltantes_permisos(gc):
+        st.warning(
+            "La hoja 'permisos' no tiene la columna 'fin_jornada'. Agregala al final "
+            "(después de 'timestamp') para que quede registrado qué horario hacía cada persona."
+        )
     st.markdown("Seguimiento de permisos y compensaciones.")
     st.divider()
 
@@ -195,6 +200,120 @@ def render(
                             st.rerun()
                         else:
                             st.error("❌ No se encontró el legajo en el padrón. Recargá la página.")
+        else:
+            st.info("No hay empleados para esta planta.")
+
+    # ── Alta de empleados nuevos (antes estaba en el panel del guardia) ──
+    # Mensajes en session_state y contador en los keys: tras un alta/cambio OK
+    # hay un rerun, y así se ve el mensaje y el formulario queda limpio.
+    _padron_todo = padron_completo if padron_completo is not None else padron_planta
+    _n_alta = st.session_state.setdefault("_n_rrhh_alta", 0)
+    _n_lid = st.session_state.setdefault("_n_rrhh_lider", 0)
+    _msg_gestion = st.session_state.pop("_msg_rrhh_gestion", None)
+    if _msg_gestion:
+        st.success(_msg_gestion[0])
+        if len(_msg_gestion) > 1 and _msg_gestion[1]:
+            st.warning(_msg_gestion[1])
+    with st.expander("➕ Agregar empleado nuevo"):
+        st.markdown(
+            "Usá esto **solo** si la persona no está en el padrón. "
+            "El nombre debe ser único y completo (Apellido, Nombre)."
+        )
+        _sectores = sorted([s for s in _padron_todo["sector"].dropna().unique()
+                            if s and s not in ("", "nan")]) if not _padron_todo.empty else []
+        _clasifs  = sorted([c for c in _padron_todo["clasificacion"].dropna().unique()
+                            if c and c not in ("", "nan")]) if not _padron_todo.empty else []
+        if not _sectores:
+            _sectores = ["COSTURA SAN JUAN", "CALIDAD", "ABASTECIMIENTO", "OTRO"]
+        if not _clasifs:
+            _clasifs  = ["HOURLY DIRECT", "HOURLY INDIRECT", "EXEMPT", "NON EXEMPT"]
+
+        with st.form(f"form_nuevo_{_n_alta}"):
+            cn1, cn2 = st.columns(2)
+            with cn1:
+                nvo_leg = st.text_input("Legajo *", placeholder="Ej: 3050")
+            with cn2:
+                nvo_nom = st.text_input("Apellido y Nombre *",
+                                         placeholder="Ej: GOMEZ, CARLOS ALBERTO")
+            na1, na2 = st.columns(2)
+            with na1:
+                nvo_sec = st.selectbox("Sector *", _sectores)
+            with na2:
+                nvo_cla = st.selectbox("Clasificación *", _clasifs)
+            _planta_opts = ["Fábrica", "Casa Central"]
+            _planta_def  = 0 if key_planta == "Fábrica" else 1
+            nvo_planta   = st.selectbox("Planta *", _planta_opts, index=_planta_def)
+            nvo_lider    = st.radio("¿Es líder?", ["NO", "SI"], horizontal=True)
+
+            if st.form_submit_button("Agregar al padrón", use_container_width=True):
+                nom_clean = nvo_nom.strip().upper()
+                err = []
+                if not nvo_leg.strip():
+                    err.append("El legajo es obligatorio.")
+                if not nom_clean:
+                    err.append("El nombre es obligatorio.")
+                # El nombre se busca en el padrón COMPLETO (todas las plantas,
+                # activos e inactivos), no solo entre los activos de la planta.
+                if nom_clean and not _padron_todo.empty:
+                    _dup = _padron_todo[_padron_todo["nombre"] == nom_clean]
+                    if not _dup.empty:
+                        _f = _dup.iloc[0]
+                        if str(_f["activo"]).upper() != "SI":
+                            err.append(
+                                f"'{nom_clean}' ya existe dado de baja con legajo {_f['legajo']}: "
+                                "reactivalo en vez de darlo de alta."
+                            )
+                        else:
+                            err.append(f"Ya existe '{nom_clean}' (legajo {_f['legajo']}). "
+                                       "Agregá segundo nombre o apellido.")
+                if not _padron_todo.empty and nvo_leg.strip() in set(_padron_todo["legajo"]):
+                    err.append(f"Ya existe una persona con legajo {nvo_leg.strip()} en el padrón.")
+                if err:
+                    for e in err:
+                        st.error(f"❌ {e}")
+                else:
+                    try:
+                        _sin_guardar = agregar_empleado(gc, nvo_leg.strip(), nom_clean,
+                                                        nvo_sec, nvo_planta, nvo_cla, nvo_lider)
+                        _aviso = ("El padrón no tiene la columna 'es_lider', así que no quedó "
+                                  "marcada como líder. Agregá esa columna en la hoja 'padron' "
+                                  "y poné SI en su fila."
+                                  if "es_lider" in _sin_guardar and nvo_lider == "SI" else "")
+                        st.session_state["_msg_rrhh_gestion"] = (f"✅ {nom_clean} agregado al padrón.", _aviso)
+                        st.session_state["_n_rrhh_alta"] = _n_alta + 1
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ Error: {e}")
+
+    # ── Líderes (tope 16h en San Juan) ──
+    with st.expander("⭐ Marcar / desmarcar líder"):
+        _caption("En San Juan los líderes tienen tope anual de 16h (el resto 8h) y pueden "
+                 "recuperar 'Médico propio'. En Bs. As. el tope es igual para todos.")
+        if not padron_planta.empty:
+            lid_sel = st.selectbox(
+                "Persona", ["— Seleccioná —"] + sorted(padron_planta["nombre"].tolist()),
+                key=f"lider_persona_{_n_lid}",
+            )
+            if lid_sel and lid_sel != "— Seleccioná —":
+                _f = padron_planta[padron_planta["nombre"] == lid_sel].iloc[0]
+                _leg_l = str(_f["legajo"])
+                _es_l = str(_f.get("es_lider", "NO")).upper() == "SI"
+                st.write(f"Legajo **{_leg_l}** — Hoy: **{'⭐ Líder' if _es_l else 'No es líder'}**")
+                lid_val = st.radio("Nuevo valor", ["SI", "NO"], index=0 if _es_l else 1,
+                                   horizontal=True, key=f"lider_valor_{_n_lid}",
+                                   format_func=lambda v: "Es líder" if v == "SI" else "No es líder")
+                lid_ok = st.checkbox(f"Confirmo el cambio para {lid_sel}", key=f"lider_conf_{_leg_l}_{_n_lid}")
+                if st.button("💾 Guardar", key=f"btn_lider_{_n_lid}", disabled=not lid_ok):
+                    try:
+                        if marcar_lider(gc, _leg_l, lid_val):
+                            st.session_state["_msg_rrhh_gestion"] = (
+                                f"✅ {lid_sel}: {'líder' if lid_val == 'SI' else 'no es líder'}.", "")
+                            st.session_state["_n_rrhh_lider"] = _n_lid + 1
+                            st.rerun()
+                        else:
+                            st.error("❌ No se encontró el legajo en el padrón. Recargá la página.")
+                    except ValueError as e:
+                        st.error(f"❌ {e}")
         else:
             st.info("No hay empleados para esta planta.")
 

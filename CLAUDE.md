@@ -65,7 +65,7 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
 - **Solo San Juan** (`key_planta == "Fábrica"`): S/R bloquea la hora de entrada y calcula
   contra el fin de turno vigente (`obtener_hora_fin_turno`), con `hora_entrada = "S/R"`.
 - Fin de turno normal (`hora_fin_normal`): San Juan `HORA_FIN_TURNO = 15:00`, Bs. As.
-  `HORA_FIN_TURNO_BSAS = 17:00`. Las excepciones temporales vienen de la hoja `config_horarios`
+  `HORA_FIN_TURNO_BSAS = 16:00` (jornada normal 7 a 16). Las excepciones temporales vienen de la hoja `config_horarios`
   (planta `Fábrica` / `Casa Central` / `Todas`, rango `desde`–`hasta` inclusive, `activo == "SI"`)
   con columnas opcionales: `dias_semana` (`LU,MA`…; vacío = todos), `solo_legajos` (rige solo
   para esas personas) y `excluidos_legajos` (siguen en horario normal). Precedencia: fila
@@ -73,9 +73,16 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
   horario normal. Se evalúan con la **fecha del permiso**, no con la de hoy. Filas mal cargadas
   (hora o días inválidos) se ignoran, no rompen la app. Todo se edita desde el Panel RRHH
   (`editar_excepcion_horario`, deja auditoría en `creado_por`): no hardcodear personas ni días.
+- **Jornada por permiso:** el guardia confirma el fin de jornada de cada permiso con el selector
+  "¿Qué horario hace hoy esta persona?" (reducido / normal / otro). El default sale de
+  `config_horarios` + excluidos (`opciones_jornada`); si la persona tiene otra hora, "Otro horario".
+  Ese `fin_jornada` reemplaza al deducido: S/R de San Juan se calcula contra él, y en Bs. As. se sugiere.
+  **Bloqueo** (`validar_jornada`) si sale a la hora de fin de jornada o después, o si vuelve después
+  de ella (hasta definir mejor la regla con RRHH). Se guarda en la columna opcional `fin_jornada`.
 - Activar una excepción **no recalcula** permisos ya cargados.
 - **Bs. As.**: S/R no fuerza horario: se **propone** el fin de jornada vigente para esa persona
-  (editable) y se guarda la hora real que cargó el guardia. No bloquear ese campo.
+  (editable, pero no puede superar el fin de jornada elegido: `validar_jornada` con
+  `sin_retorno_sugerido`) y se guarda la hora real que cargó el guardia.
 - Los horarios especiales **no** afectan los topes anuales.
 
 ### 3. Política de motivos por planta — `puede_compensar_por_politica()`
@@ -85,6 +92,8 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
 - "Total" = sin restricción, pero **desde la vista Total no se cargan permisos** (el guardia
   debe elegir la planta); las compensaciones se guardan con la planta de la persona (`planta_dict`).
 - Si la política no lo permite, se fuerza `compensa = "NO"` y el guardia no puede elegir.
+- El guardia solo ve los motivos de su planta (`motivos_para_planta`, con `MOTIVOS_SOLO_BSAS` /
+  `MOTIVOS_SOLO_SJ`): es solo de presentación, no cambia las políticas. "Otro" arranca en `NO`.
 - "Médico turno mañana" compensa en SJ; "Médico propio" en SJ solo para líderes.
 
 ### 4. Topes anuales — `obtener_tope()`
@@ -131,7 +140,9 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
 - **Personas se buscan por legajo** (`find(..., in_column=col_legajo)`), nunca por nombre.
 - Columnas actuales:
   - `permisos`: `id, fecha, legajo, nombre, hora_salida, hora_entrada, sin_retorno, motivo,
-    compensa, minutos_reales, horas_redondeadas, registrado_por, planta, timestamp`.
+    compensa, minutos_reales, horas_redondeadas, registrado_por, planta, timestamp`
+    + `fin_jornada` (opcional, al final: horario que hacía la persona ese día; si la hoja no la
+    tiene se descarta sin romper y el Panel RRHH avisa).
   - `compensaciones`: `id, fecha_compensacion, legajo, nombre, horas_compensadas,
     observacion, registrado_por, planta, timestamp`.
   - `padron`: `legajo, nombre, sector, centro_costo, planta, activo, clasificacion`
@@ -159,6 +170,14 @@ y los tests de `tests/test_permisos_service.py` en el mismo cambio.
 - Panel RRHH, Análisis y "Cómo se calcula" requieren la clave de RRHH. Cerrar sesión cierra ambas.
 
 ---
+
+## Panel del guardia (`ui/guardia.py`)
+- Sin `st.form`: campos reactivos, tarjeta de estado de la persona, resumen en vivo y botón
+  "GUARDAR PERMISO" deshabilitado mientras haya errores (se re-valida al guardar).
+- El nombre del guardia se pide una vez por sesión (`guardia_nombre`, lo borra "Cerrar sesión")
+  y va en `registrado_por`. Tras guardar se incrementa `_n_carga_guardia` y se resetean los campos
+  del permiso (no el guardia). El alta de empleados y marcar líder viven en el Panel RRHH.
+- Lenguaje de guardia ("No volvió", "recupera") en pantalla; en la hoja siguen `sin_retorno` y `compensa`.
 
 ## Convenciones
 - Todo en español (UI, nombres, comentarios). Tono rioplatense en los textos de la UI.

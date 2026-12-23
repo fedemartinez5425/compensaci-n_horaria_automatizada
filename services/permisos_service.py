@@ -4,6 +4,7 @@ services/permisos_service.py
 Toda la lógica de negocio de permisos y compensaciones.
 No conoce Google Sheets ni Streamlit.
 """
+import difflib
 import secrets
 import unicodedata
 import pandas as pd
@@ -11,7 +12,8 @@ from datetime import date, datetime, time
 from config import (
     HORA_FIN_TURNO, HORA_FIN_TURNO_BSAS, DIAS_SEMANA,
     TOPE_HORAS_NORMAL, TOPE_HORAS_LIDER,
-    MOTIVOS_FUERA_TOPE,
+    MOTIVOS_FUERA_TOPE, MOTIVOS_LISTA, MOTIVOS_SOLO_BSAS, MOTIVOS_SOLO_SJ, MOTIVO_MAP,
+    TOPE_EXTRA_FUERA_TOPE,
     MOTIVOS_COMPENSAN_SJ, MOTIVOS_COMPENSAN_LIDERES_SJ,
     MOTIVOS_COMPENSAN_BSAS,
     TOPE_HORAS_BSAS, TOPE_HORAS_POR_PERMISO_BSAS,
@@ -108,7 +110,7 @@ def parse_dias_semana(valor) -> set[int] | None:
 
 
 def hora_fin_normal(planta_key: str) -> time:
-    """Fin de turno sin horario especial: San Juan 15:00, Bs. As. 17:00."""
+    """Fin de turno sin horario especial: San Juan 15:00, Bs. As. 16:00."""
     return HORA_FIN_TURNO_BSAS if planta_key == "Casa Central" else HORA_FIN_TURNO
 
 
@@ -195,6 +197,80 @@ def obtener_hora_fin_turno(
     return exc["hora_fin"] if exc else hora_fin_normal(planta_key)
 
 
+def opciones_jornada(
+    config_horarios_df: pd.DataFrame,
+    planta_key: str,
+    fecha,
+    legajo: str = None,
+) -> dict:
+    """
+    Opciones de "¿qué horario hace hoy esta persona?" para el guardia.
+
+    Devuelve un dict con:
+    - fin_reducido: fin de la excepción GENERAL vigente para planta/fecha
+      (sin mirar a la persona), o None si no hay o es igual al normal.
+    - fin_normal: fin de jornada normal de la planta.
+    - fin_auto: lo que la app deduce para esa persona (config_horarios,
+      con excluidos y solo_legajos).
+    - default: "reducido" si fin_auto == fin_reducido, "normal" si
+      fin_auto == fin_normal, si no "otro" (ej: fila solo_legajos con otra hora).
+    """
+    fin_normal = hora_fin_normal(planta_key)
+    exc = excepcion_horario_activa(config_horarios_df, planta_key, fecha)
+    fin_reducido = exc["hora_fin"] if exc and exc["hora_fin"] != fin_normal else None
+    fin_auto = obtener_hora_fin_turno(config_horarios_df, planta_key, fecha, legajo)
+    if fin_reducido is not None and fin_auto == fin_reducido:
+        default = "reducido"
+    elif fin_auto == fin_normal:
+        default = "normal"
+    else:
+        default = "otro"
+    return {
+        "fin_reducido": fin_reducido,
+        "fin_normal": fin_normal,
+        "fin_auto": fin_auto,
+        "default": default,
+    }
+
+
+def validar_jornada(
+    hora_salida: time,
+    hora_regreso: time | None,
+    sin_retorno_bloqueado: bool,
+    fin_jornada: time,
+    sin_retorno_sugerido: bool = False,
+) -> list[str]:
+    """
+    Errores de coherencia con el fin de jornada elegido por el guardia.
+    Bloquean el guardado (hasta definir mejor la regla con RRHH):
+    - salir a la hora de fin de jornada o después;
+    - volver después del fin de jornada (no se evalúa en S/R bloqueado
+      ni si no hay hora de regreso). Con 'No volvió' sugerido (Bs. As.) el
+      campo es editable pero no puede superar el fin de jornada elegido.
+    """
+    errores = []
+    fin = fin_jornada.strftime("%H:%M")
+    if hora_salida is not None and hora_salida >= fin_jornada:
+        errores.append(
+            f"Salió a las {hora_salida.strftime('%H:%M')}, después del fin de su jornada ({fin}). "
+            "Revisá el horario de hoy de esta persona."
+        )
+    if (not sin_retorno_bloqueado and hora_regreso is not None
+            and hora_regreso > fin_jornada):
+        if sin_retorno_sugerido:
+            errores.append(
+                f"Con 'No volvió' se cuenta hasta el fin de su jornada ({fin}). "
+                "Si terminaba más tarde, elegí 'Otro horario' en '¿Qué horario hace hoy?'."
+            )
+        else:
+            errores.append(
+                f"Volvió a las {hora_regreso.strftime('%H:%M')}, después del fin de su jornada ({fin}). "
+                "Si hoy hacía horario normal u otro horario, cambialo en '¿Qué horario hace hoy?'. "
+                "Si no volvió, marcá 'No volvió'."
+            )
+    return errores
+
+
 # ─────────────────────────────────────────────
 # TOPES
 # ─────────────────────────────────────────────
@@ -272,6 +348,142 @@ def puede_compensar_por_politica(motivo: str, planta_key: str, es_lider: bool) -
     else:
         return True   # Total Empresa: sin restricción
     return motivo in policy
+
+
+def estado_tope_persona(
+    permisos_df: pd.DataFrame,
+    legajo: str,
+    año: int,
+    motivo: str | None,
+    planta_key: str,
+    es_lider: bool,
+) -> dict:
+    """
+    Estado de política y tope de una persona para el motivo elegido (lo que
+    muestra la tarjeta del guardia). Misma lógica de siempre:
+    - San Juan: tope 8h/16h líder; los motivos fuera de tope usan su cupo
+      propio de 4h/año.
+    - Bs. As.: 10h fijas.
+    Devuelve: politica_ok, cupo_extra, tope, consumido, disponible, alcanzado
+    (consumido >= tope) y puede_compensar (política OK y tope no alcanzado).
+    Sin motivo (None) la política se considera OK (todavía no se eligió).
+    """
+    politica_ok = True if motivo is None else puede_compensar_por_politica(motivo, planta_key, es_lider)
+    cupo_extra = planta_key == "Fábrica" and motivo in MOTIVOS_FUERA_TOPE
+    if cupo_extra:
+        tope = float(TOPE_EXTRA_FUERA_TOPE)
+        consumido = horas_fuera_tope_año(permisos_df, legajo, año)
+    else:
+        tope = float(obtener_tope("SI" if es_lider else "NO", planta_key))
+        consumido = horas_comprometidas_año(permisos_df, legajo, año)
+    alcanzado = consumido >= tope
+    return {
+        "politica_ok": politica_ok,
+        "cupo_extra": cupo_extra,
+        "tope": tope,
+        "consumido": consumido,
+        "disponible": max(0.0, tope - consumido),
+        "alcanzado": alcanzado,
+        "puede_compensar": politica_ok and not alcanzado,
+    }
+
+
+# ─────────────────────────────────────────────
+# MOTIVOS EN EL FORMULARIO DEL GUARDIA
+# ─────────────────────────────────────────────
+def _normalizar_texto(texto: str) -> str:
+    """Minúsculas, sin acentos y con espacios simples."""
+    sin_acentos = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode()
+    return " ".join(sin_acentos.lower().split())
+
+
+def motivos_para_planta(planta_key: str) -> list[str]:
+    """
+    Motivos que ve el guardia en su formulario: MOTIVOS_LISTA sin los que son
+    solo de la otra planta, en orden alfabético y con "Otro" al final.
+    Solo cambia lo que se muestra; la política de cada motivo no se toca.
+    """
+    if planta_key == "Fábrica":
+        excluir = MOTIVOS_SOLO_BSAS
+    elif planta_key == "Casa Central":
+        excluir = MOTIVOS_SOLO_SJ
+    else:
+        excluir = set()
+    motivos = [m for m in MOTIVOS_LISTA if m not in excluir and m != "Otro"]
+    motivos.sort(key=_normalizar_texto)
+    return motivos + ["Otro"]
+
+
+def sugerir_motivo(texto: str, motivos: list[str]) -> str | None:
+    """
+    Para el motivo "Otro": si lo que escribió el guardia se parece a un motivo
+    de la lista, lo sugiere. Orden: (1) variante conocida de MOTIVO_MAP
+    ("medico" → Médico propio, "banco" → Banco / Cajero); (2) parecido con
+    difflib (cutoff 0.75) contra los motivos de la planta. Sin parecido
+    razonable devuelve None (ej: "acto escolar" no sugiere nada: mejor no
+    sugerir que sugerir mal). Nunca sugiere "Otro".
+    """
+    t = _normalizar_texto(texto)
+    if len(t) < 3:
+        return None
+    candidatos = [m for m in motivos if m != "Otro"]
+    mapa = {_normalizar_texto(k): v for k, v in MOTIVO_MAP.items() if v in candidatos}
+    if t in mapa:
+        return mapa[t]
+    por_norm = {_normalizar_texto(m): m for m in candidatos}
+    cerca = difflib.get_close_matches(t, list(por_norm), n=1, cutoff=0.75)
+    if cerca:
+        return por_norm[cerca[0]]
+    cerca = difflib.get_close_matches(t, list(mapa), n=1, cutoff=0.8)
+    return mapa[cerca[0]] if cerca else None
+
+
+# ─────────────────────────────────────────────
+# PERMISOS RECIENTES / DUPLICADOS
+# ─────────────────────────────────────────────
+def permiso_duplicado(permisos_df: pd.DataFrame, legajo: str, fecha) -> dict | None:
+    """Permiso (no ANULADO) que la persona ya tiene en esa fecha, o None. Solo para avisar."""
+    if permisos_df is None or permisos_df.empty or not legajo:
+        return None
+    p = permisos_df[
+        (permisos_df["legajo"] == legajo)
+        & (permisos_df["fecha"].dt.date == fecha)
+        & (permisos_df["compensa"] != "ANULADO")
+    ]
+    if p.empty:
+        return None
+    r = p.iloc[0]
+    return {"hora_salida": str(r["hora_salida"]), "hora_entrada": str(r["hora_entrada"]),
+            "fecha": fecha}
+
+
+def ultimos_permisos(permisos_df: pd.DataFrame, n: int = 15) -> pd.DataFrame:
+    """
+    Últimos n permisos cargados (no ANULADOS), del más nuevo al más viejo según
+    el 'timestamp' de carga. Columnas listas para mostrar al guardia.
+    """
+    cols = ["Cargado", "Fecha del permiso", "Nombre", "Salió", "Volvió",
+            "No volvió", "Motivo", "Recupera", "Hs."]
+    if permisos_df is None or permisos_df.empty:
+        return pd.DataFrame(columns=cols)
+    p = permisos_df[permisos_df["compensa"] != "ANULADO"].copy()
+    if p.empty:
+        return pd.DataFrame(columns=cols)
+    p["_ts"] = pd.to_datetime(p["timestamp"], errors="coerce") if "timestamp" in p.columns else pd.NaT
+    p = p.sort_values("_ts", ascending=False, na_position="last", kind="stable").head(n)
+    sr = p["sin_retorno"].astype(str).str.upper().str.strip() == "SI"
+    out = pd.DataFrame({
+        "Cargado": p["_ts"].dt.strftime("%d/%m %H:%M").fillna("—"),
+        "Fecha del permiso": p["fecha"].dt.strftime("%d/%m/%Y").fillna("—"),
+        "Nombre": p["nombre"],
+        "Salió": p["hora_salida"].astype(str),
+        "Volvió": p["hora_entrada"].astype(str).where(p["hora_entrada"].astype(str) != "S/R", "—"),
+        "No volvió": sr.map({True: "Sí", False: ""}),
+        "Motivo": p["motivo"],
+        "Recupera": p["compensa"].map({"SI": "Sí", "NO": "No"}).fillna(p["compensa"]),
+        "Hs.": p["horas_redondeadas"],
+    })
+    return out.reset_index(drop=True)
 
 
 # ─────────────────────────────────────────────
@@ -412,21 +624,35 @@ def validar_permiso(
     nombre_resuelto: str,
     registrado_por: str,
     sin_retorno: bool,
-    hora_salida: time,
-    hora_entrada: time,
-    hora_fin_turno: time = HORA_FIN_TURNO,
+    hora_salida: time | None,
+    hora_entrada: time | None,
+    hora_fin_turno: time | None = HORA_FIN_TURNO,
+    sin_retorno_sugerido: bool = False,
 ) -> list[str]:
-    """Retorna lista de errores. Vacía = sin errores."""
+    """
+    Retorna lista de errores. Vacía = sin errores.
+    Las horas pueden venir None (campo vacío en la pantalla): se informa
+    que falta cargarlas. Con hora_fin_turno=None no se controla la salida
+    contra el fin de turno (lo hace validar_jornada). Con
+    sin_retorno_sugerido (Bs. As.) la hora vacía es el fin de jornada.
+    """
     errores = []
     if not nombre_resuelto:
         errores.append("Seleccioná o buscá a la persona primero.")
     if not registrado_por.strip():
         errores.append("Falta el nombre del guardia.")
-    if sin_retorno and hora_salida >= hora_fin_turno:
+    if hora_salida is None:
+        errores.append("Falta la hora en que salió.")
+    if not sin_retorno and hora_entrada is None:
+        errores.append("Falta la hora de fin de jornada." if sin_retorno_sugerido
+                       else "Falta la hora en que volvió.")
+    if (sin_retorno and hora_fin_turno is not None and hora_salida is not None
+            and hora_salida >= hora_fin_turno):
         errores.append(
             f"Hora de salida posterior al fin de turno ({hora_fin_turno.strftime('%H:%M')}). Verificá."
         )
-    if not sin_retorno and hora_entrada <= hora_salida:
+    if (not sin_retorno and hora_salida is not None and hora_entrada is not None
+            and hora_entrada <= hora_salida):
         errores.append("La hora en que volvió debe ser posterior a la de salida. ¿Las cargaste al revés?")
     return errores
 

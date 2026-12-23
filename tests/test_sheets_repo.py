@@ -6,13 +6,17 @@ una hoja con columnas faltantes da error claro en vez de correr datos.
 import pytest
 
 from repositories import sheets_repo as repo
-from tests.fake_sheet import workbook_base, HEADERS_HORARIOS, FakeWorksheet
+from tests.fake_sheet import (
+    workbook_base, HEADERS_HORARIOS, FakeWorksheet, HEADERS_PERMISOS, HEADERS_PERMISOS_VIEJA,
+)
 
 
 @pytest.fixture
 def wb(monkeypatch):
     wb = workbook_base()
     monkeypatch.setattr(repo, "get_workbook", lambda gc: wb)
+    import streamlit as st
+    st.cache_data.clear()
     return wb
 
 
@@ -98,7 +102,7 @@ def test_guardar_permiso_en_orden_del_sheet(wb):
         "timestamp": "2026-10-13 09:00:00",
     }
     repo.guardar_permiso(None, fila)
-    assert wb.worksheet("permisos").as_dicts()[-1] == fila
+    assert wb.worksheet("permisos").as_dicts()[-1] == {**fila, "fin_jornada": ""}
 
 
 # ── Horarios especiales con la hoja como está hoy ────────────
@@ -304,3 +308,61 @@ def test_lista_danada_se_marca_como_desconocida(wb, dañado):
     valor = repo.leer_config_horarios(None).iloc[0]["excluidos_legajos"]
     assert "e+" not in valor
     assert legajos_desconocidos(valor, {"2455", "2458", "9010"})
+
+
+# ── fin_jornada (columna opcional de permisos) ───────────────
+_FILA_PERMISO = {
+    "id": "P9", "fecha": "2026-10-01", "legajo": "2001", "nombre": "PEREZ, ANA",
+    "hora_salida": "10:00", "hora_entrada": "11:00", "sin_retorno": "NO", "motivo": "Banco / Cajero",
+    "compensa": "SI", "minutos_reales": 60.0, "horas_redondeadas": 1.0, "registrado_por": "G",
+    "planta": "Fábrica", "timestamp": "", "fin_jornada": "13:00",
+}
+
+
+def test_guardar_permiso_guarda_fin_jornada_si_la_hoja_tiene_la_columna(wb):
+    wb.hojas["permisos"] = FakeWorksheet(HEADERS_PERMISOS)
+    assert repo.guardar_permiso(None, dict(_FILA_PERMISO)) == []
+    assert wb.worksheet("permisos").as_dicts()[-1]["fin_jornada"] == "13:00"
+    assert repo.columnas_faltantes_permisos(None) == []
+
+
+def test_guardar_permiso_descarta_fin_jornada_si_la_hoja_no_la_tiene(wb):
+    wb.hojas["permisos"] = FakeWorksheet(HEADERS_PERMISOS_VIEJA)
+    assert repo.guardar_permiso(None, dict(_FILA_PERMISO)) == ["fin_jornada"]
+    fila = wb.worksheet("permisos").as_dicts()[-1]
+    assert fila["id"] == "P9" and "fin_jornada" not in fila
+    assert repo.columnas_faltantes_permisos(None) == ["fin_jornada"]
+
+
+# ── marcar_lider ─────────────────────────────────────────────
+def test_marcar_lider_escribe_es_lider_por_legajo(wb):
+    from tests.fake_sheet import HEADERS_PADRON
+    wb.hojas["padron"] = FakeWorksheet(HEADERS_PADRON + ["es_lider"], [
+        ["2001", "PEREZ, ANA", "COSTURA", "", "Fábrica", "SI", "HOURLY DIRECT", "NO"],
+        ["2002", "GOMEZ, LUIS", "CALIDAD", "", "Fábrica", "SI", "NON EXEMPT", "NO"],
+    ])
+    assert repo.marcar_lider(None, "2002", "SI")
+    filas = wb.worksheet("padron").as_dicts()
+    assert [f["es_lider"] for f in filas] == ["NO", "SI"]
+    assert filas[1]["planta"] == "Fábrica" and filas[1]["activo"] == "SI"
+    assert repo.marcar_lider(None, "2002", "NO")
+    assert wb.worksheet("padron").as_dicts()[1]["es_lider"] == "NO"
+    assert repo.marcar_lider(None, "9999", "SI") is False
+
+
+def test_marcar_lider_sin_columna_lanza_error_claro(wb):
+    with pytest.raises(ValueError, match="es_lider"):
+        repo.marcar_lider(None, "2001", "SI")
+    with pytest.raises(ValueError):
+        repo.marcar_lider(None, "2001", "TAL VEZ")
+
+
+def test_columnas_faltantes_permisos_se_cachea(wb):
+    ws = FakeWorksheet(HEADERS_PERMISOS_VIEJA)
+    llamadas = []
+    original = ws.row_values
+    ws.row_values = lambda n: (llamadas.append(n), original(n))[1]
+    wb.hojas["permisos"] = ws
+    assert repo.columnas_faltantes_permisos(None) == ["fin_jornada"]
+    assert repo.columnas_faltantes_permisos(None) == ["fin_jornada"]
+    assert len(llamadas) == 1

@@ -19,9 +19,11 @@ horas = ENTERO(minutos / 60)
 si (minutos % 60) >= 30 → horas + 1
 ```
 
-**Caso Sin Retorno (S/R) — solo San Juan:** cuando la persona no vuelve, el tiempo se calcula contra el fin de turno vigente ese día: 15:00 hs por defecto, o el horario especial cargado por RRHH (Panel RRHH → Horarios especiales) para esa fecha, salvo para las personas excluidas de ese horario. En Bs. As. "Sin retorno" no fuerza horario: la app propone el fin de jornada vigente para esa persona ese día (17:00 hs normal, o el horario especial que le toque) y el guardia lo cambia si terminó a otra hora; se guarda la hora real.
+**Caso Sin Retorno (S/R) — solo San Juan:** cuando la persona no vuelve, el tiempo se calcula contra el fin de turno vigente ese día: 15:00 hs por defecto, o el horario especial cargado por RRHH (Panel RRHH → Horarios especiales) para esa fecha, salvo para las personas excluidas de ese horario. En Bs. As. "Sin retorno" no fuerza horario: la app propone el fin de jornada vigente para esa persona ese día (16:00 hs normal, o el horario especial que le toque) y el guardia lo puede cambiar, pero no puede superar el fin de jornada elegido (si terminaba más tarde, elige "Otro horario"); se guarda la hora real.
 
-**Horarios especiales (Panel RRHH → hoja `config_horarios`):** cada fila tiene planta, fechas `desde`–`hasta` y `hora_fin`, y opcionalmente `dias_semana` (ej: `LU,MA`; vacío = todos los días), `solo_legajos` (rige solo para esas personas) y `excluidos_legajos` (personas a las que una fila general no se les aplica). Para una persona y un día: primero se busca una fila con `solo_legajos` que la incluya; si no hay, la primera fila general donde no esté excluida; si tampoco, el horario normal de la planta (San Juan 15:00, Bs. As. 17:00). Ej. Bs. As. desde 01/10/2026: general 7 a 13 (fin 13:00) + jornada completa 7 a 16 (fin 16:00) solo para 5 personas + 7 a 16 solo lunes y martes para los rotativos.
+**Horarios especiales (Panel RRHH → hoja `config_horarios`):** cada fila tiene planta, fechas `desde`–`hasta` y `hora_fin`, y opcionalmente `dias_semana` (ej: `LU,MA`; vacío = todos los días), `solo_legajos` (rige solo para esas personas) y `excluidos_legajos` (personas a las que una fila general no se les aplica). Para una persona y un día: primero se busca una fila con `solo_legajos` que la incluya; si no hay, la primera fila general donde no esté excluida; si tampoco, el horario normal de la planta (San Juan 15:00, Bs. As. 16:00). Ej. Bs. As. desde 01/10/2026: general 7 a 13 (fin 13:00) + jornada completa 7 a 16 (fin 16:00) solo para 5 personas + 7 a 16 solo lunes y martes para los rotativos.
+
+**Fin de jornada por permiso (selector del guardia):** al cargar un permiso el guardia confirma "¿Qué horario hace hoy esta persona?": *Horario reducido* (si RRHH cargó uno general vigente), *Horario normal* (San Juan 15:00, Bs. As. 16:00) u *Otro horario* (hora a mano, ej. personal fuera de convenio). El valor por defecto sale de los horarios especiales cargados (con excluidos y personas puntuales). Ese fin de jornada es el que usa San Juan para calcular el Sin Retorno y el que Bs. As. propone como hora de vuelta. Por seguridad el sistema **bloquea** el guardado si la persona sale a la hora de fin de jornada o después, o si vuelve después de ella. Se guarda en la columna opcional `fin_jornada` de `permisos`. Los horarios no afectan los topes anuales.
 
 ```
 minutos_ausente = (fin_de_turno_vigente − hora_salida) × 60
@@ -99,7 +101,7 @@ Si `Cupo_extra_disponible = 0` → el sistema fuerza `compensa = NO` también pa
 
 ## 5. Política de motivos por planta
 
-El sistema determina automáticamente si un motivo puede compensar. Si no está en la lista, el guardia no puede elegir — se fuerza `NO`.
+El sistema determina automáticamente si un motivo puede compensar. Si no está en la lista, el guardia no puede elegir — se fuerza `NO`. En pantalla cada motivo dice "recupera horas" o "no recupera"; el guardia solo ve los motivos de su planta (los de la otra planta se ocultan, sin cambiar las políticas) y "Otro" arranca en "No recupera".
 
 **San Juan (RR.HH. 020) — motivos que SÍ pueden compensar:**
 

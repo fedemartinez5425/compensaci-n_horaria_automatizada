@@ -22,6 +22,8 @@ _MOTIVOS_CANONICOS = {m.lower(): m for m in MOTIVOS_LISTA}
 
 # Columnas de config_horarios que una hoja vieja puede no tener (fallback seguro).
 COLUMNAS_OPCIONALES_HORARIOS = ("excluidos_legajos", "dias_semana", "solo_legajos")
+# Columnas de 'permisos' que una hoja vieja puede no tener (se descartan sin romper).
+COLUMNAS_OPCIONALES_PERMISOS = ("fin_jornada",)
 
 
 def normalizar_motivo(raw: str) -> str:
@@ -148,6 +150,9 @@ def leer_permisos(_gc) -> pd.DataFrame:
     df["legajo"]            = df["legajo"].astype(str).str.strip()
     df["planta"]            = df["planta"].astype(str).str.strip()
     df["motivo"]            = df["motivo"].apply(normalizar_motivo)
+    for col in COLUMNAS_OPCIONALES_PERMISOS:
+        if col not in df.columns:
+            df[col] = ""  # hoja creada antes de que existiera esta columna
     return df
 
 
@@ -253,9 +258,28 @@ def actualizar_config_app(gc, clave: str, valor: str, actualizado_por: str) -> N
 # ─────────────────────────────────────────────
 # ESCRITURA
 # ─────────────────────────────────────────────
-def guardar_permiso(gc, fila: dict) -> None:
-    _append_por_encabezado(get_workbook(gc).worksheet("permisos"), fila)
+def guardar_permiso(gc, fila: dict) -> list[str]:
+    """
+    Agrega un permiso. Las columnas opcionales (hoy 'fin_jornada') se
+    descartan sin romper si la hoja no las tiene; devuelve las descartadas.
+    """
+    descartadas = _append_por_encabezado(
+        get_workbook(gc).worksheet("permisos"), fila,
+        opcionales=COLUMNAS_OPCIONALES_PERMISOS,
+    )
     leer_permisos.clear()
+    return descartadas
+
+
+@st.cache_data(ttl=300)
+def columnas_faltantes_permisos(_gc) -> list[str]:
+    """
+    Columnas opcionales que la hoja 'permisos' todavía no tiene (hoy: 'fin_jornada').
+    Cacheada 5 min para no leer la fila 1 en cada rerun (cuota de Google). Si alguna
+    escritura cambiara encabezados, hay que llamar a columnas_faltantes_permisos.clear().
+    """
+    headers = _encabezados(get_workbook(_gc).worksheet("permisos"))
+    return [c for c in COLUMNAS_OPCIONALES_PERMISOS if c not in headers]
 
 
 def guardar_compensacion(gc, fila: dict) -> None:
@@ -345,6 +369,31 @@ def marcar_activo(gc, legajo: str, activo: str) -> bool:
     col_activo = _col(headers, "activo")
     for c in celdas:
         _escribir_celda(ws, c.row, col_activo, activo)
+    leer_padron.clear()
+    return True
+
+
+def marcar_lider(gc, legajo: str, valor: str) -> bool:
+    """
+    Marca o desmarca como líder (es_lider = SI/NO) a una persona, buscándola
+    por legajo. Escribe por nombre de columna. Si la hoja 'padron' no tiene
+    la columna 'es_lider' lanza ValueError (hay que agregarla una vez).
+    """
+    if valor not in ("SI", "NO"):
+        raise ValueError("El valor de es_lider debe ser 'SI' o 'NO'.")
+    ws = get_workbook(gc).worksheet("padron")
+    headers = _encabezados(ws)
+    if "es_lider" not in headers:
+        raise ValueError(
+            "La hoja 'padron' no tiene la columna 'es_lider'. Agregala una vez al final "
+            "de la fila 1 y volvé a intentar."
+        )
+    celdas = ws.findall(str(legajo).strip(), in_column=_col(headers, "legajo"))
+    if not celdas:
+        return False
+    col_lider = _col(headers, "es_lider")
+    for c in celdas:
+        _escribir_celda(ws, c.row, col_lider, valor)
     leer_padron.clear()
     return True
 

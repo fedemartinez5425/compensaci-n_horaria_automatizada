@@ -87,9 +87,11 @@ class FakeWorkbook:
 
 
 HEADERS_PADRON   = ["legajo", "nombre", "sector", "centro_costo", "planta", "activo", "clasificacion"]
-HEADERS_PERMISOS = ["id", "fecha", "legajo", "nombre", "hora_salida", "hora_entrada", "sin_retorno",
-                    "motivo", "compensa", "minutos_reales", "horas_redondeadas", "registrado_por",
-                    "planta", "timestamp"]
+# Así está HOY la hoja real: sin 'fin_jornada'.
+HEADERS_PERMISOS_VIEJA = ["id", "fecha", "legajo", "nombre", "hora_salida", "hora_entrada", "sin_retorno",
+                          "motivo", "compensa", "minutos_reales", "horas_redondeadas", "registrado_por",
+                          "planta", "timestamp"]
+HEADERS_PERMISOS = HEADERS_PERMISOS_VIEJA + ["fin_jornada"]
 HEADERS_COMP     = ["id", "fecha_compensacion", "legajo", "nombre", "horas_compensadas",
                     "observacion", "registrado_por", "planta", "timestamp"]
 # Así está HOY la hoja real: sin 'excluidos_legajos'.

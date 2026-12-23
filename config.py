@@ -20,7 +20,7 @@ APP_ICON      = "🏭"
 
 # ── Turnos ─────────────────────────────────────────────────────
 HORA_FIN_TURNO      = time(15, 0)   # fin de turno general de San Juan (calcula S/R)
-HORA_FIN_TURNO_BSAS = time(17, 0)   # fin de jornada general de Bs. As. (8 a 17): solo sugiere la entrada en S/R
+HORA_FIN_TURNO_BSAS = time(16, 0)   # fin de jornada normal de Bs. As. (7 a 16): sugiere la entrada en S/R y valida la jornada
 ALMUERZO_H          = 0.5           # descuento de almuerzo en métricas MOD
 
 # Días para 'dias_semana' de config_horarios (vacío = todos los días).
@@ -80,6 +80,16 @@ MOTIVOS_LISTA = [
     "Paro General",   # agregado como compensable por decisión de RRHH,
                        # aunque no figura textualmente en la política 036.
 ]
+
+# Motivos que solo se muestran en el formulario de una planta (la otra no los usa).
+# OJO: esto solo afecta qué lista ve el guardia; NO cambia las políticas de abajo
+# (MOTIVOS_COMPENSAN_*). Un motivo histórico sigue siendo válido en cualquier planta.
+MOTIVOS_SOLO_BSAS = {"Jardín", "Trámite Automotor", "Paro General"}
+MOTIVOS_SOLO_SJ = {
+    "Médico turno mañana",
+    "Promesa Bandera Primaria Hijo",
+    "Adaptación Jardín / 2do Grado Hijo",
+}
 
 # Cupo extra de 4h/año FUERA del tope normal. Solo estos 3 motivos.
 MOTIVOS_FUERA_TOPE = {

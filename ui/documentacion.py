@@ -84,10 +84,18 @@ Toda ausencia parcial se convierte a horas enteras con esta regla:
             language="text",
         )
         st.info(
-            f"**Bs. As.:** 'Sin retorno' no fuerza ningún horario. La app **propone** como hora de "
+            f"**Bs. As.:** 'No volvió' (sin retorno) no fuerza ningún horario. La app **propone** como hora de "
             f"fin de jornada la vigente para esa persona ese día (normal **{_hf_ba} hs**, o el "
-            "horario especial que le corresponda) y el guardia la cambia si terminó a otra hora. "
+            "horario especial que le corresponda) y el guardia la puede cambiar, pero no puede superar el fin de jornada elegido (si terminaba más tarde, elige 'Otro horario'). "
             "Se guarda la hora real que quedó cargada."
+        )
+        st.markdown(
+            "**Fin de jornada por permiso:** al cargar cada permiso, el guardia confirma "
+            "*¿Qué horario hace hoy esta persona?* (reducido, normal u otro). El valor inicial sale "
+            "de los horarios especiales de RRHH; si hoy hace otro, lo cambia. Ese fin de jornada es "
+            f"el que se usa para el Sin Retorno de San Juan y el que se propone en Bs. As. (normal "
+            f"**{_hf_ba} hs**). El sistema **no deja guardar** si la persona sale a la hora de fin "
+            "de jornada o después, ni si vuelve después de ella. Los horarios no afectan los topes."
         )
         st.caption(
             "Un horario especial NO recalcula permisos ya cargados: si se activa tarde, "
